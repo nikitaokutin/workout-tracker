@@ -220,6 +220,35 @@ const MIGRATIONS = [
       );
     `);
   },
+
+  // 6 — тренировки показывают текущий план: связь с упражнением плана и триггер,
+  // который переносит правки плана во все тренировки (факт подходов не трогается)
+  (database) => {
+    database.exec(`
+      ALTER TABLE workout_exercises ADD COLUMN day_exercise_id INTEGER REFERENCES day_exercises(id) ON DELETE SET NULL;
+
+      UPDATE workout_exercises SET day_exercise_id = (
+        SELECT de.id FROM day_exercises de JOIN workouts w ON w.day_id = de.day_id
+        WHERE w.id = workout_exercises.workout_id AND de.exercise_id = workout_exercises.exercise_id
+        ORDER BY de.position LIMIT 1
+      );
+      UPDATE workout_exercises SET
+        plan_sets   = (SELECT sets   FROM day_exercises WHERE id = day_exercise_id),
+        plan_reps   = (SELECT reps   FROM day_exercises WHERE id = day_exercise_id),
+        plan_weight = (SELECT weight FROM day_exercises WHERE id = day_exercise_id)
+      WHERE day_exercise_id IS NOT NULL;
+
+      CREATE INDEX workout_exercises_by_plan ON workout_exercises (day_exercise_id);
+
+      -- Если упражнение удалят из плана, связь обнулится, а в записи останется его последний план.
+      CREATE TRIGGER plan_to_workouts AFTER UPDATE OF sets, reps, weight ON day_exercises
+      BEGIN
+        UPDATE workout_exercises
+        SET plan_sets = NEW.sets, plan_reps = NEW.reps, plan_weight = NEW.weight
+        WHERE day_exercise_id = NEW.id;
+      END;
+    `);
+  },
 ];
 
 /* ---------------------------------------------------------------------
@@ -505,7 +534,8 @@ function lastResult(exerciseId, workout) {
   return { date: prev.date, sets: all('SELECT * FROM workout_sets WHERE workout_exercise_id = ? AND done = 1 ORDER BY set_no', [prev.id]) };
 }
 
-// Создаёт тренировку из дня плана: упражнения и подходы копируются как план.
+// Создаёт тренировку из дня плана. Упражнения тренировки связаны со строками плана:
+// правки плана потом видны во всех тренировках (см. миграцию 6 и syncActiveWorkout).
 function startWorkout(dayId) {
   const running = activeWorkout();
   if (running) {
@@ -530,15 +560,68 @@ function startWorkout(dayId) {
     workoutId = lastId();
     items.forEach((it, i) => {
       db.run(
-        `INSERT INTO workout_exercises (workout_id, exercise_id, position, plan_sets, plan_reps, plan_weight)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [workoutId, it.exercise_id, i + 1, it.sets, it.reps, it.weight],
+        `INSERT INTO workout_exercises (workout_id, exercise_id, day_exercise_id, position, plan_sets, plan_reps, plan_weight)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [workoutId, it.exercise_id, it.id, i + 1, it.sets, it.reps, it.weight],
       );
       const weId = lastId();
       for (let n = 1; n <= it.sets; n++) db.run('INSERT INTO workout_sets (workout_exercise_id, set_no) VALUES (?, ?)', [weId, n]);
     });
   });
   location.hash = `#workout/${workoutId}/1`;
+}
+
+// Идущая тренировка повторяет свой день плана: новые упражнения добавляются, убранные
+// из плана исчезают (если по ним ничего не записано), порядок и число подходов — как в плане.
+// Вес и повторы плана во всех тренировках обновляет триггер plan_to_workouts.
+function syncActiveWorkout() {
+  const w = activeWorkout();
+  if (!w?.day_id) return;
+  const items = itemsOf(w.day_id);
+  const inPlan = (we) => items.some((it) => it.id === we.day_exercise_id);
+  const hasData = (weId) => one(
+    'SELECT COUNT(*) AS n FROM workout_sets WHERE workout_exercise_id = ? AND (done = 1 OR weight IS NOT NULL OR reps IS NOT NULL)',
+    [weId],
+  ).n > 0;
+
+  tx(() => {
+    const kept = [];
+    for (const we of all('SELECT * FROM workout_exercises WHERE workout_id = ? ORDER BY position', [w.id])) {
+      if (inPlan(we) || hasData(we.id)) {
+        kept.push(we);
+      } else {
+        db.run('DELETE FROM workout_sets WHERE workout_exercise_id = ?', [we.id]);
+        db.run('DELETE FROM workout_exercises WHERE id = ?', [we.id]);
+      }
+    }
+    // Убранные из плана, но уже начатые упражнения — в конец.
+    let position = items.length;
+    for (const we of kept.filter((k) => !inPlan(k))) {
+      db.run('UPDATE workout_exercises SET position = ? WHERE id = ?', [++position, we.id]);
+    }
+    items.forEach((it, i) => {
+      let weId = kept.find((k) => k.day_exercise_id === it.id)?.id;
+      if (weId) {
+        db.run('UPDATE workout_exercises SET position = ? WHERE id = ?', [i + 1, weId]);
+      } else {
+        db.run(
+          `INSERT INTO workout_exercises (workout_id, exercise_id, day_exercise_id, position, plan_sets, plan_reps, plan_weight)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [w.id, it.exercise_id, it.id, i + 1, it.sets, it.reps, it.weight],
+        );
+        weId = lastId();
+      }
+      const { n, last } = one('SELECT COUNT(*) AS n, COALESCE(MAX(set_no), 0) AS last FROM workout_sets WHERE workout_exercise_id = ?', [weId]);
+      for (let k = 1; k <= it.sets - n; k++) {
+        db.run('INSERT INTO workout_sets (workout_exercise_id, set_no) VALUES (?, ?)', [weId, last + k]);
+      }
+      // Пустые подходы сверх плана убираем; отмеченные и заполненные остаются.
+      db.run(
+        'DELETE FROM workout_sets WHERE workout_exercise_id = ? AND set_no > ? AND done = 0 AND weight IS NULL AND reps IS NULL',
+        [weId, it.sets],
+      );
+    });
+  });
 }
 
 function deleteWorkout(workoutId) {
@@ -2045,7 +2128,10 @@ view.addEventListener('input', (e) => {
     }
     case 'item-sets': {
       const sets = parseIntInRange(el.value, 1, 20);
-      if (sets) run('UPDATE day_exercises SET sets = ? WHERE id = ?', [sets, closestId(el, 'item')]);
+      if (sets) {
+        run('UPDATE day_exercises SET sets = ? WHERE id = ?', [sets, closestId(el, 'item')]);
+        syncActiveWorkout();
+      }
       break;
     }
     case 'item-reps':
@@ -2149,10 +2235,12 @@ view.addEventListener('click', (e) => {
     }
     case 'move-item':
       swapPosition('day_exercises', 'day_id', closestId(btn, 'item'), Number(btn.dataset.dir));
+      syncActiveWorkout();
       render();
       break;
     case 'delete-item':
       run('DELETE FROM day_exercises WHERE id = ?', [closestId(btn, 'item')]);
+      syncActiveWorkout();
       ui.openItem = null;
       render();
       break;
@@ -2204,6 +2292,7 @@ view.addEventListener('click', (e) => {
         db.run('DELETE FROM day_exercises WHERE exercise_id = ?', [id]);
         db.run('DELETE FROM exercises WHERE id = ?', [id]);
       });
+      syncActiveWorkout();
       ui.exSelected.delete(id);
       ui.exEdit = null;
       render();
@@ -2219,6 +2308,7 @@ view.addEventListener('click', (e) => {
           db.run('INSERT INTO day_exercises (day_id, exercise_id, position) VALUES (?, ?, ?)', [dayId, id, position++]);
         }
       });
+      syncActiveWorkout();
       ui.exSelected.clear();
       ui.openDays.add(dayId);
       toast(`Добавлено: ${ids.length} ${plural(ids.length, 'упражнение', 'упражнения', 'упражнений')}`);
@@ -2494,6 +2584,7 @@ view.addEventListener('submit', (e) => {
         [dayId, exercise.id, nextPosition('day_exercises', 'day_id', dayId)],
       );
     });
+    syncActiveWorkout();
     ui.openDays.add(dayId);
     ui.focus = `[data-day="${dayId}"] .add-ex input`;
     render();
