@@ -393,6 +393,31 @@ input[type="number"] { -moz-appearance: textfield; }
   text-overflow: ellipsis;
 }
 .ex-row.is-open .ex-name { outline: 1px solid var(--accent); }
+.ex-name { height: auto; min-height: 44px; padding: 4px 10px; display: flex; flex-direction: column; justify-content: center; gap: 1px; }
+.ex-name__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ex-name__rest { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.ex-name__rest.is-custom { color: var(--accent); }
+
+.rest-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.rest-field select {
+  height: 44px;
+  min-width: 150px;
+  border-radius: 12px;
+  border: 1px solid var(--line-2);
+  background: var(--bg);
+  color: var(--text);
+  padding: 0 10px;
+  font-size: 16px;
+  font-weight: 700;
+}
+.pill-btn:disabled { opacity: .35; cursor: default; }
 
 .ex-actions, .day__actions { display: flex; gap: 4px; flex-wrap: wrap; }
 .day__actions { border-top: 1px solid var(--line); padding-top: 6px; }

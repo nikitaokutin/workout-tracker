@@ -18,6 +18,9 @@ const EQUIPMENT = ['штанга', 'гантели', 'тренажёр', 'сво
 
 const REST_DEFAULT = 120; // с, отдых между подходами по умолчанию
 const REST_STEP = 15;
+const REST_MAX = 600;
+// Варианты отдыха для упражнения: без отдыха, 0:30–3:00 шагом 15 с, дальше 30 с и минуты.
+const REST_OPTIONS = [0, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180, 210, 240, 270, 300, 360, 420, 480, 540, 600];
 
 // Еженедельные замеры тела, см: [колонка в checkins, подпись].
 // Порядок = порядок полей на экране (сетка в 2 колонки).
@@ -245,6 +248,22 @@ const MIGRATIONS = [
       BEGIN
         UPDATE workout_exercises
         SET plan_sets = NEW.sets, plan_reps = NEW.reps, plan_weight = NEW.weight
+        WHERE day_exercise_id = NEW.id;
+      END;
+    `);
+  },
+
+  // 7 — свой отдых у каждого упражнения плана (NULL = отдых по умолчанию из настроек)
+  (database) => {
+    database.exec(`
+      ALTER TABLE day_exercises ADD COLUMN rest_seconds INTEGER;  -- с после подхода, 0 = без отдыха
+      ALTER TABLE workout_exercises ADD COLUMN plan_rest INTEGER;
+
+      DROP TRIGGER plan_to_workouts;
+      CREATE TRIGGER plan_to_workouts AFTER UPDATE OF sets, reps, weight, rest_seconds ON day_exercises
+      BEGIN
+        UPDATE workout_exercises
+        SET plan_sets = NEW.sets, plan_reps = NEW.reps, plan_weight = NEW.weight, plan_rest = NEW.rest_seconds
         WHERE day_exercise_id = NEW.id;
       END;
     `);
@@ -560,9 +579,9 @@ function startWorkout(dayId) {
     workoutId = lastId();
     items.forEach((it, i) => {
       db.run(
-        `INSERT INTO workout_exercises (workout_id, exercise_id, day_exercise_id, position, plan_sets, plan_reps, plan_weight)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [workoutId, it.exercise_id, it.id, i + 1, it.sets, it.reps, it.weight],
+        `INSERT INTO workout_exercises (workout_id, exercise_id, day_exercise_id, position, plan_sets, plan_reps, plan_weight, plan_rest)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [workoutId, it.exercise_id, it.id, i + 1, it.sets, it.reps, it.weight, it.rest_seconds],
       );
       const weId = lastId();
       for (let n = 1; n <= it.sets; n++) db.run('INSERT INTO workout_sets (workout_exercise_id, set_no) VALUES (?, ?)', [weId, n]);
@@ -605,9 +624,9 @@ function syncActiveWorkout() {
         db.run('UPDATE workout_exercises SET position = ? WHERE id = ?', [i + 1, weId]);
       } else {
         db.run(
-          `INSERT INTO workout_exercises (workout_id, exercise_id, day_exercise_id, position, plan_sets, plan_reps, plan_weight)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [w.id, it.exercise_id, it.id, i + 1, it.sets, it.reps, it.weight],
+          `INSERT INTO workout_exercises (workout_id, exercise_id, day_exercise_id, position, plan_sets, plan_reps, plan_weight, plan_rest)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [w.id, it.exercise_id, it.id, i + 1, it.sets, it.reps, it.weight, it.rest_seconds],
         );
         weId = lastId();
       }
@@ -1182,7 +1201,8 @@ function renderSettings() {
     </section>
 
     <section class="card">
-      <div class="card-title">Отдых между подходами</div>
+      <div class="card-title">Отдых по умолчанию</div>
+      <p class="muted small lead">Для упражнений, у которых в плане не задан свой отдых. Свой задаётся в плане: нажмите на название упражнения.</p>
       <div class="row-between row-between--center">
         <b class="big-value">${formatClock(restDefault())}</b>
         <div class="rest__actions">
@@ -1568,18 +1588,38 @@ function renderDay(day, index, total) {
     </details>`;
 }
 
+// «отдых 1:30» под названием упражнения; своё время подсвечено, иначе — по умолчанию.
+function restLabel(seconds) {
+  if (seconds == null) return `отдых ${formatClock(restDefault())}`;
+  return seconds === 0 ? 'без отдыха' : `отдых ${formatClock(seconds)}`;
+}
+
+function restSelect(field, current) {
+  const options = [`<option value="" ${current == null ? 'selected' : ''}>По умолчанию (${formatClock(restDefault())})</option>`]
+    .concat(REST_OPTIONS.map((s) => `<option value="${s}" ${current === s ? 'selected' : ''}>${s === 0 ? 'Без отдыха' : formatClock(s)}</option>`));
+  // Время, заданное кнопками −/+15 на тренировке, может не совпасть с вариантами списка.
+  if (current != null && !REST_OPTIONS.includes(current)) options.push(`<option value="${current}" selected>${formatClock(current)}</option>`);
+  return `<select data-field="${field}">${options.join('')}</select>`;
+}
+
 function renderItem(item, index, total) {
   const open = ui.openItem === item.id;
   const name = esc(item.exercise_name);
   return `
     <div class="ex-row ${open ? 'is-open' : ''}" data-item="${item.id}">
       <div class="ex-grid">
-        <button type="button" class="ex-name" data-action="toggle-item" aria-expanded="${open}">${name}</button>
+        <button type="button" class="ex-name" data-action="toggle-item" aria-expanded="${open}">
+          <span class="ex-name__title">${name}</span>
+          <span class="ex-name__rest ${item.rest_seconds != null ? 'is-custom' : ''}">${restLabel(item.rest_seconds)}</span>
+        </button>
         <input data-field="item-sets" type="number" inputmode="numeric" min="1" max="20" value="${item.sets}" aria-label="Подходы: ${name}">
         <input data-field="item-reps" type="text" maxlength="10" value="${esc(item.reps)}" placeholder="8" autocomplete="off" aria-label="Повторы: ${name}">
         <input data-field="item-weight" type="text" inputmode="decimal" value="${formatNum(item.weight)}" placeholder="—" autocomplete="off" aria-label="Вес, кг: ${name}">
       </div>
       ${open ? `
+        <label class="rest-field">Отдых после подхода
+          ${restSelect('item-rest', item.rest_seconds)}
+        </label>
         <div class="ex-actions">
           <button type="button" class="link-btn" data-action="move-item" data-dir="-1" ${index === 0 ? 'disabled' : ''}>↑ Выше</button>
           <button type="button" class="link-btn" data-action="move-item" data-dir="1" ${index === total - 1 ? 'disabled' : ''}>↓ Ниже</button>
@@ -1842,22 +1882,30 @@ let audioCtx = null;
 
 const restDefault = () => Number(getSetting('rest_seconds', REST_DEFAULT));
 const restLeft = () => Math.max(0, Math.ceil((rest.endsAt - Date.now()) / 1000));
+// Отдых упражнения: своё время из плана, иначе — по умолчанию.
+const restFor = (we) => we?.plan_rest ?? restDefault();
+const currentWorkoutExercise = () => workoutExercises(ui.workoutId)[ui.exIndex - 1];
 
 function renderRestCard() {
   const running = restLeft() > 0;
+  const we = currentWorkoutExercise();
+  const seconds = restFor(we);
+  const label = running
+    ? 'Отдых'
+    : `Отдых для этого упражнения${we?.plan_rest == null ? ' · по умолчанию' : ''}`;
   return `
     <section class="card rest ${running ? 'is-running' : ''}" data-role="rest" aria-live="polite">
       <div class="rest__time">
-        <span class="muted small">${running ? 'Отдых' : 'Отдых между подходами'}</span>
-        <b data-role="rest-time">${formatClock(running ? restLeft() : restDefault())}</b>
+        <span class="muted small">${label}</span>
+        <b data-role="rest-time">${running ? formatClock(restLeft()) : seconds ? formatClock(seconds) : 'Без отдыха'}</b>
       </div>
       <div class="rest__actions">
         ${running
           ? `<button type="button" class="pill-btn" data-action="rest-add">+30 с</button>
              <button type="button" class="pill-btn" data-action="rest-stop">Пропустить</button>`
-          : `<button type="button" class="pill-btn" data-action="rest-default" data-delta="-${REST_STEP}" aria-label="Отдых короче на ${REST_STEP} секунд">−${REST_STEP}</button>
-             <button type="button" class="pill-btn" data-action="rest-default" data-delta="${REST_STEP}" aria-label="Отдых длиннее на ${REST_STEP} секунд">+${REST_STEP}</button>
-             <button type="button" class="pill-btn pill-btn--accent" data-action="rest-start">Старт</button>`}
+          : `<button type="button" class="pill-btn" data-action="rest-exercise" data-delta="-${REST_STEP}" ${seconds ? '' : 'disabled'} aria-label="Отдых этого упражнения короче на ${REST_STEP} секунд">−${REST_STEP}</button>
+             <button type="button" class="pill-btn" data-action="rest-exercise" data-delta="${REST_STEP}" aria-label="Отдых этого упражнения длиннее на ${REST_STEP} секунд">+${REST_STEP}</button>
+             ${seconds ? '<button type="button" class="pill-btn pill-btn--accent" data-action="rest-start">Старт</button>' : ''}`}
       </div>
     </section>`;
 }
@@ -1867,7 +1915,7 @@ function refreshRestCard() {
   if (card) card.outerHTML = renderRestCard();
 }
 
-function startRest(seconds = restDefault()) {
+function startRest(seconds = restFor(currentWorkoutExercise())) {
   unlockAudio();
   rest.endsAt = Date.now() + seconds * 1000;
   clearInterval(rest.timer);
@@ -2137,6 +2185,14 @@ view.addEventListener('input', (e) => {
     case 'item-reps':
       run('UPDATE day_exercises SET reps = ? WHERE id = ?', [el.value.trim(), closestId(el, 'item')]);
       break;
+    case 'item-rest': {
+      const seconds = el.value === '' ? null : parseIntInRange(el.value, 0, REST_MAX);
+      run('UPDATE day_exercises SET rest_seconds = ? WHERE id = ?', [seconds, closestId(el, 'item')]);
+      const label = el.closest('.ex-row').querySelector('.ex-name__rest');
+      label.textContent = restLabel(seconds);
+      label.classList.toggle('is-custom', seconds != null);
+      break;
+    }
     case 'item-weight':
       run('UPDATE day_exercises SET weight = ? WHERE id = ?', [parseWeight(el.value), closestId(el, 'item')]);
       break;
@@ -2342,7 +2398,10 @@ view.addEventListener('click', (e) => {
       run('UPDATE workout_sets SET weight = ?, reps = ?, done = 1 WHERE id = ?', [s.weight ?? s.plan_weight, reps, setId]);
       const workout = one('SELECT finished_at FROM workouts WHERE id = ?', [ui.workoutId]);
       render();
-      if (!workout.finished_at) startRest();
+      if (!workout.finished_at) {
+        const seconds = restFor(currentWorkoutExercise());
+        if (seconds > 0) startRest(seconds); // «Без отдыха» — таймер не запускается
+      }
       break;
     }
     case 'add-set': {
@@ -2370,6 +2429,15 @@ view.addEventListener('click', (e) => {
       rest.endsAt += 30 * 1000;
       tickRest();
       break;
+    case 'rest-exercise': {
+      // −/+15 на тренировке меняют отдых упражнения прямо в плане (триггер обновит тренировки).
+      const we = currentWorkoutExercise();
+      const seconds = Math.min(REST_MAX, Math.max(0, restFor(we) + Number(btn.dataset.delta)));
+      if (we.day_exercise_id) run('UPDATE day_exercises SET rest_seconds = ? WHERE id = ?', [seconds, we.day_exercise_id]);
+      else run('UPDATE workout_exercises SET plan_rest = ? WHERE id = ?', [seconds, we.id]);
+      refreshRestCard();
+      break;
+    }
     case 'rest-default': {
       const seconds = Math.min(600, Math.max(REST_STEP, restDefault() + Number(btn.dataset.delta)));
       setSetting('rest_seconds', seconds);
