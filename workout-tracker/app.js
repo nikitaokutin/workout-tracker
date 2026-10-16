@@ -267,11 +267,13 @@ async function idbWrite(store, fn) {
 
 const idbPut = (store, key, value) => idbWrite(store, (s) => s.put(value, key));
 const idbDelete = (store, key) => idbWrite(store, (s) => s.delete(key));
+const idbClear = (store) => idbWrite(store, (s) => s.clear());
 
 /* ---------------------------------------------------------------------
    Работа с SQLite
    --------------------------------------------------------------------- */
 
+let SQL = null; // модуль sql.js
 let db = null;
 let saveTimer = null;
 
@@ -336,12 +338,17 @@ function scheduleSave() {
   saveTimer = setTimeout(flush, 400);
 }
 
-async function flush() {
-  clearTimeout(saveTimer);
-  saveTimer = null;
+function exportDb() {
   const bytes = db.export();
   // export() закрывает и заново открывает базу — PRAGMA сбрасываются.
   db.exec('PRAGMA foreign_keys = ON');
+  return bytes;
+}
+
+async function flush() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  const bytes = exportDb();
   try {
     await idbPut(IDB_STORE, DB_FILE, bytes);
   } catch (err) {
@@ -574,9 +581,13 @@ const photoUrls = new Map(); // blob_key → object URL
 async function compressImage(file) {
   const url = URL.createObjectURL(file);
   try {
-    const img = new Image();
-    img.src = url;
-    await img.decode();
+    // onload, а не decode(): decode() может ждать отрисовки страницы.
+    const img = await new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Не удалось открыть фото'));
+      image.src = url;
+    });
     const scale = Math.min(1, PHOTO_MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
     const width = Math.round(img.naturalWidth * scale);
     const height = Math.round(img.naturalHeight * scale);
@@ -638,6 +649,106 @@ async function hydratePhotos(root) {
     img.src = url;
   }
 }
+
+/* ---------------------------------------------------------------------
+   Резервная копия: один файл SQLite — вся база плюс фото в таблице backup_photos
+   --------------------------------------------------------------------- */
+
+function rowsOf(database, sql, params = []) {
+  const stmt = database.prepare(sql);
+  try {
+    stmt.bind(params);
+    const rows = [];
+    while (stmt.step()) rows.push(stmt.getAsObject());
+    return rows;
+  } finally {
+    stmt.free();
+  }
+}
+
+async function buildBackup() {
+  await flush();
+  const copy = new SQL.Database(exportDb());
+  try {
+    copy.exec(`
+      CREATE TABLE backup_photos (blob_key TEXT PRIMARY KEY, data BLOB NOT NULL);
+      CREATE TABLE backup_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    `);
+    for (const { blob_key: key } of all('SELECT blob_key FROM photos')) {
+      const blob = await idbGet(PHOTO_STORE, key);
+      if (blob) copy.run('INSERT INTO backup_photos VALUES (?, ?)', [key, new Uint8Array(await blob.arrayBuffer())]);
+    }
+    copy.run('INSERT INTO backup_meta VALUES (?, ?)', ['created_at', new Date().toISOString()]);
+    return new File([copy.export()], `trenirovki-${isoDate(new Date())}.sqlite`, { type: 'application/x-sqlite3' });
+  } finally {
+    copy.close();
+  }
+}
+
+// Отдаёт файл: на iPhone — меню «Поделиться» (Сохранить в «Файлы», iCloud, Telegram…),
+// иначе — обычное скачивание.
+async function shareBackup(file) {
+  if (navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: 'Резервная копия тренировок' });
+      return true;
+    } catch (err) {
+      if (err.name === 'AbortError') return false;
+      console.warn(err); // NotAllowedError и т. п. — пробуем скачивание
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = file.name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  return true;
+}
+
+async function restoreBackup(file) {
+  let incoming;
+  try {
+    incoming = new SQL.Database(new Uint8Array(await file.arrayBuffer()));
+    rowsOf(incoming, 'SELECT COUNT(*) AS n FROM cycles');
+  } catch {
+    incoming?.close();
+    throw new Error('Это не резервная копия трекера');
+  }
+  const version = rowsOf(incoming, 'PRAGMA user_version')[0].user_version;
+  if (version > MIGRATIONS.length) {
+    incoming.close();
+    throw new Error('Копия сделана в более новой версии приложения — обновите приложение');
+  }
+  const tables = new Set(rowsOf(incoming, "SELECT name FROM sqlite_master WHERE type = 'table'").map((t) => t.name));
+  const created = tables.has('backup_meta')
+    ? rowsOf(incoming, "SELECT value FROM backup_meta WHERE key = 'created_at'")[0]?.value
+    : null;
+  const when = created ? new Date(created).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'неизвестной даты';
+  if (!confirm(`Заменить все текущие данные копией от ${when}? Текущие план, тренировки, замеры и фото будут удалены.`)) {
+    incoming.close();
+    return false;
+  }
+
+  const photos = tables.has('backup_photos') ? rowsOf(incoming, 'SELECT blob_key, data FROM backup_photos') : [];
+  await idbClear(PHOTO_STORE);
+  for (const p of photos) await idbPut(PHOTO_STORE, p.blob_key, new Blob([p.data], { type: 'image/jpeg' }));
+  incoming.exec('DROP TABLE IF EXISTS backup_photos; DROP TABLE IF EXISTS backup_meta;');
+
+  for (const url of photoUrls.values()) URL.revokeObjectURL(url);
+  photoUrls.clear();
+  stopRest();
+  db.close();
+  db = incoming;
+  db.exec('PRAGMA foreign_keys = ON');
+  migrate();
+  await flush();
+  return true;
+}
+
+const formatBytes = (n) => (n >= 1024 * 1024 ? `${formatNum(Math.round(n / 1024 / 102.4) / 10)} МБ` : `${Math.max(1, Math.round(n / 1024))} КБ`);
 
 /* ---------------------------------------------------------------------
    Утилиты
@@ -798,15 +909,18 @@ function emptyState(icon, title, text, action = '') {
     </div>`;
 }
 
-function screenHead(title, eyebrow = '') {
+function screenHead(title, eyebrow = '', action = '') {
   return `
     <header class="screen-head">
       <div>
         ${eyebrow ? `<div class="eyebrow">${eyebrow}</div>` : ''}
         <h1>${title}</h1>
       </div>
+      ${action}
     </header>`;
 }
+
+const SETTINGS_LINK = `<a class="icon-btn" href="#settings" aria-label="Настройки">${'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>'}</a>`;
 
 /* ---------------------------------------------------------------------
    Состояние интерфейса (не хранится в базе)
@@ -825,6 +939,7 @@ const ui = {
   exEdit: null, // id своего упражнения в режиме правки или 'new'
   workoutId: null,
   exIndex: 1, // номер упражнения на экране тренировки (с 1)
+  backupFile: null, // готовый файл копии: «Поделиться» должно вызываться прямо из нажатия
   focus: null, // селектор, на который поставить фокус после отрисовки
 };
 
@@ -833,7 +948,7 @@ const ui = {
    --------------------------------------------------------------------- */
 
 function renderCycle() {
-  const head = screenHead('Мой цикл', todayLabel());
+  const head = screenHead('Мой цикл', todayLabel(), SETTINGS_LINK);
   const cycle = activeCycle();
   if (!cycle) {
     return head + emptyState(
@@ -912,7 +1027,112 @@ function renderCycle() {
 
     ${renderTodayCard(days, todayIdx)}
     ${renderCheckinCard(cycle)}
-    ${renderWeeksList(cycle)}`;
+    ${renderWeeksList(cycle)}
+    ${renderBackupReminder()}`;
+}
+
+// Данные живут только в телефоне — напоминаем о копии раз в 2 недели, когда уже есть что терять.
+function renderBackupReminder() {
+  const hasData = one('SELECT (SELECT COUNT(*) FROM workouts) + (SELECT COUNT(*) FROM checkins) AS n').n > 0;
+  if (!hasData) return '';
+  const last = getSetting('last_backup_at', null);
+  const days = last ? Math.floor((Date.now() - new Date(last)) / 86400000) : null;
+  if (days != null && days < 14) return '';
+  return `
+    <a class="card card--outlined reminder" href="#settings">
+      <span class="grow">
+        <b>Сделайте резервную копию</b>
+        <span class="muted small">${days == null ? 'Копия ещё не делалась.' : `Последняя — ${days} ${plural(days, 'день', 'дня', 'дней')} назад.`} Данные хранятся только в телефоне.</span>
+      </span>
+      ${ICONS.next}
+    </a>`;
+}
+
+/* ---------------------------------------------------------------------
+   Экран «Настройки»: установка, резервная копия, хранилище, отдых
+   --------------------------------------------------------------------- */
+
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+function renderSettings() {
+  const last = getSetting('last_backup_at', null);
+  const lastText = last
+    ? new Date(last).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
+    : 'ещё не делалась';
+  const counts = one(`SELECT
+    (SELECT COUNT(*) FROM workouts WHERE finished_at IS NOT NULL) AS workouts,
+    (SELECT COUNT(*) FROM checkins) AS checkins,
+    (SELECT COUNT(*) FROM photos) AS photos`);
+
+  const install = isStandalone()
+    ? `<p class="lead">${ICONS.check} Приложение установлено на экран «Домой» и работает без интернета.</p>`
+    : `
+      <ol class="steps">
+        <li>Откройте этот адрес в <b>Safari</b> на iPhone.</li>
+        <li>Нажмите «Поделиться» внизу экрана.</li>
+        <li>Выберите «На экран „Домой“» → «Добавить».</li>
+      </ol>
+      <p class="muted small lead">Данные Safari и установленного приложения хранятся раздельно. Установите приложение до того, как начнёте записывать, или перенесите данные резервной копией.</p>`;
+
+  return `
+    <header class="screen-head screen-head--back">
+      <a class="icon-btn" href="#cycle" aria-label="Назад к циклу">${ICONS.back}</a>
+      <div class="grow"><h1>Настройки</h1></div>
+    </header>
+
+    <section class="card">
+      <div class="card-title">Резервная копия</div>
+      <p class="muted lead">Один файл SQLite: план, тренировки, замеры и фото. Сохраните его в «Файлы» или iCloud — из него всё восстанавливается, в том числе на новом телефоне.</p>
+      <div class="kv"><span>Последняя копия</span><b>${lastText}</b></div>
+      <div class="kv"><span>Сейчас в базе</span><b>${counts.workouts} трен. · ${counts.checkins} нед. · ${counts.photos} фото</b></div>
+      ${ui.backupFile
+        ? `<button type="button" class="btn btn--block" data-action="backup-share">Сохранить файл · ${formatBytes(ui.backupFile.size)}</button>`
+        : '<button type="button" class="btn btn--block" data-action="backup-make">Создать копию</button>'}
+      <label class="btn btn--ghost btn--block">Восстановить из копии
+        <input class="sr-only" type="file" data-backup-input>
+      </label>
+    </section>
+
+    <section class="card">
+      <div class="card-title">Приложение на iPhone</div>
+      ${install}
+    </section>
+
+    <section class="card">
+      <div class="card-title">Отдых между подходами</div>
+      <div class="row-between row-between--center">
+        <b class="big-value">${formatClock(restDefault())}</b>
+        <div class="rest__actions">
+          <button type="button" class="pill-btn" data-action="rest-default" data-delta="-${REST_STEP}" aria-label="Короче на ${REST_STEP} секунд">−${REST_STEP}</button>
+          <button type="button" class="pill-btn" data-action="rest-default" data-delta="${REST_STEP}" aria-label="Длиннее на ${REST_STEP} секунд">+${REST_STEP}</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-title">Хранилище</div>
+      <div class="kv"><span>Занято</span><b data-role="storage-used">…</b></div>
+      <div class="kv"><span>Защита от очистки</span><b data-role="storage-persist">…</b></div>
+      <div class="kv"><span>Версия базы</span><b>${userVersion()}</b></div>
+    </section>`;
+}
+
+// Размер хранилища узнаётся асинхронно — дописываем после отрисовки.
+async function fillStorageInfo() {
+  const used = view.querySelector('[data-role="storage-used"]');
+  const persist = view.querySelector('[data-role="storage-persist"]');
+  if (!used) return;
+  try {
+    const { usage } = await navigator.storage.estimate();
+    used.textContent = formatBytes(usage);
+  } catch {
+    used.textContent = '—';
+  }
+  try {
+    persist.textContent = (await navigator.storage.persisted()) ? 'включена' : 'нет — делайте копии';
+  } catch {
+    persist.textContent = '—';
+  }
 }
 
 // Итоги текущей недели: что уже внесено и кнопка перехода.
@@ -1724,9 +1944,10 @@ const SCREENS = {
   start: renderStart,
   workout: renderWorkout,
   entry: renderEntry,
+  settings: renderSettings,
 };
 // экран → подсвеченная вкладка
-const SCREEN_TAB = { week: 'cycle', start: 'cycle', workout: 'log', entry: 'log' };
+const SCREEN_TAB = { week: 'cycle', start: 'cycle', settings: 'cycle', workout: 'log', entry: 'log' };
 
 // Поле комментария растёт вместе с текстом.
 function autoGrow(textarea) {
@@ -1738,6 +1959,7 @@ function render() {
   view.innerHTML = SCREENS[ui.screen]();
   view.querySelectorAll('textarea').forEach(autoGrow);
   hydratePhotos(view);
+  if (ui.screen === 'settings') fillStorageInfo();
   if (ui.focus) {
     view.querySelector(ui.focus)?.focus();
     ui.focus = null;
@@ -2061,7 +2283,36 @@ view.addEventListener('click', (e) => {
     case 'rest-default': {
       const seconds = Math.min(600, Math.max(REST_STEP, restDefault() + Number(btn.dataset.delta)));
       setSetting('rest_seconds', seconds);
-      refreshRestCard();
+      if (ui.screen === 'settings') render();
+      else refreshRestCard();
+      break;
+    }
+
+    /* ---- резервная копия ---- */
+    case 'backup-make':
+      btn.disabled = true;
+      btn.textContent = 'Готовлю копию…';
+      buildBackup()
+        .then((file) => {
+          ui.backupFile = file;
+          render();
+        })
+        .catch((err) => {
+          console.error(err);
+          toast('Не удалось создать копию');
+          render();
+        });
+      break;
+    case 'backup-share': {
+      const file = ui.backupFile;
+      // share() вызывается сразу в обработчике нажатия — иначе iOS его не разрешит.
+      shareBackup(file).then((saved) => {
+        if (!saved) return;
+        setSetting('last_backup_at', new Date().toISOString());
+        ui.backupFile = null;
+        render();
+        toast('Копия сохранена');
+      });
       break;
     }
     case 'finish-workout': {
@@ -2110,6 +2361,25 @@ document.addEventListener('change', async (e) => {
   } catch (err) {
     console.error(err);
     toast('Не удалось открыть фото');
+  }
+});
+
+// Восстановление из файла резервной копии.
+document.addEventListener('change', async (e) => {
+  const input = e.target;
+  if (!input.matches?.('[data-backup-input]')) return;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  try {
+    if (!(await restoreBackup(file))) return;
+    Object.assign(ui, { openDays: new Set(), openItem: null, exSelected: new Set(), exEdit: null, pickDay: null, backupFile: null });
+    toast('Данные восстановлены');
+    if (location.hash === '#cycle') route();
+    else location.hash = '#cycle';
+  } catch (err) {
+    console.error(err);
+    toast(err.message || 'Не удалось восстановить копию');
   }
 });
 
@@ -2237,7 +2507,7 @@ view.addEventListener('submit', (e) => {
 async function boot() {
   view.innerHTML = '<p class="muted center">Загрузка…</p>';
   try {
-    const SQL = await initSqlJs({ locateFile: (file) => SQLJS_CDN + file });
+    SQL = await initSqlJs({ locateFile: (file) => SQLJS_CDN + file });
     const bytes = await idbGet(IDB_STORE, DB_FILE);
     db = bytes ? new SQL.Database(bytes) : new SQL.Database();
     db.exec('PRAGMA foreign_keys = ON');
@@ -2257,6 +2527,11 @@ async function boot() {
     return;
   }
   route();
+}
+
+// Офлайн-режим: service worker кэширует приложение и sql.js.
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch((err) => console.warn('Service worker не зарегистрирован', err));
 }
 
 boot();

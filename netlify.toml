@@ -1,0 +1,16 @@
+# Netlify: публикуется папка workout-tracker, сборка не нужна.
+# После подключения репозитория каждый git push обновляет сайт автоматически.
+
+[build]
+  publish = "workout-tracker"
+
+# Service worker всегда проверяется заново — иначе обновления приложения могут застрять.
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json"

@@ -714,6 +714,20 @@ a.list-item { color: inherit; }
 .entry-sets li.is-missed { color: var(--faint); }
 .entry-note { margin: 0; color: var(--muted); font-style: italic; line-height: 1.45; overflow-wrap: anywhere; }
 
+/* ---------- Settings & backup (stage 6) ---------- */
+
+.kv { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 14px; }
+.kv span { color: var(--muted); }
+.kv b { text-align: right; }
+.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; line-height: 1.45; }
+.lead svg { width: 14px; height: 14px; color: var(--accent); vertical-align: -1px; }
+.big-value { font-family: var(--font-display); font-size: 24px; font-weight: 500; }
+label.btn { cursor: pointer; }
+
+.reminder { flex-direction: row; align-items: center; gap: 12px; color: inherit; border-color: #4A4E55; }
+.reminder .grow { display: flex; flex-direction: column; gap: 4px; }
+.reminder .chev { color: var(--muted); flex: none; }
+
 .add-ex { display: flex; gap: 8px; }
 .add-ex input { flex: 1; min-width: 0; font-weight: 500; }
 .icon-btn--accent { background: var(--accent); color: var(--on-accent); border: none; border-radius: 12px; }
