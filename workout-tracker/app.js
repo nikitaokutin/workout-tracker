@@ -14,6 +14,10 @@ const DB_FILE = 'main.sqlite';
 
 const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 const MUSCLES = ['Спина', 'Грудь', 'Ноги', 'Плечи', 'Руки', 'Пресс'];
+const EQUIPMENT = ['штанга', 'гантели', 'тренажёр', 'свой вес', 'гиря', 'другое'];
+
+const REST_DEFAULT = 120; // с, отдых между подходами по умолчанию
+const REST_STEP = 15;
 
 // Еженедельные замеры тела, см: [колонка в checkins, подпись].
 // Порядок = порядок полей на экране (сетка в 2 колонки).
@@ -168,6 +172,52 @@ const MIGRATIONS = [
       ALTER TABLE checkins ADD COLUMN waist_upper REAL;
       ALTER TABLE checkins ADD COLUMN waist_lower REAL;
       ALTER TABLE checkins ADD COLUMN forearm REAL;
+    `);
+  },
+
+  // 5 — тренировки: снимок плана на момент старта и фактические подходы; настройки
+  (database) => {
+    database.exec(`
+      CREATE TABLE workouts (
+        id          INTEGER PRIMARY KEY,
+        cycle_id    INTEGER REFERENCES cycles(id) ON DELETE SET NULL,
+        day_id      INTEGER REFERENCES days(id) ON DELETE SET NULL,
+        day_name    TEXT    NOT NULL DEFAULT '',
+        week        INTEGER,                         -- неделя цикла в день тренировки
+        date        TEXT    NOT NULL,                -- YYYY-MM-DD
+        started_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+        finished_at TEXT,                            -- NULL = тренировка идёт
+        note        TEXT    NOT NULL DEFAULT ''
+      );
+      CREATE INDEX workouts_by_date ON workouts (date);
+
+      CREATE TABLE workout_exercises (
+        id          INTEGER PRIMARY KEY,
+        workout_id  INTEGER NOT NULL REFERENCES workouts(id) ON DELETE CASCADE,
+        exercise_id INTEGER NOT NULL REFERENCES exercises(id),
+        position    INTEGER NOT NULL,
+        plan_sets   INTEGER,                         -- план на момент старта: правки плана
+        plan_reps   TEXT    NOT NULL DEFAULT '',     -- потом не меняют историю
+        plan_weight REAL,
+        note        TEXT    NOT NULL DEFAULT ''
+      );
+      CREATE INDEX workout_exercises_by_workout ON workout_exercises (workout_id, position);
+      CREATE INDEX workout_exercises_by_exercise ON workout_exercises (exercise_id);
+
+      CREATE TABLE workout_sets (
+        id                  INTEGER PRIMARY KEY,
+        workout_exercise_id INTEGER NOT NULL REFERENCES workout_exercises(id) ON DELETE CASCADE,
+        set_no              INTEGER NOT NULL,
+        weight              REAL,                    -- кг, NULL = без веса
+        reps                INTEGER,
+        done                INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX workout_sets_by_exercise ON workout_sets (workout_exercise_id, set_no);
+
+      CREATE TABLE settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
     `);
   },
 ];
@@ -384,6 +434,137 @@ function photoOf(cycleId, week, pose) {
   return one('SELECT * FROM photos WHERE cycle_id = ? AND week = ? AND pose = ?', [cycleId, week, pose]);
 }
 
+const lastId = () => one('SELECT last_insert_rowid() AS id').id;
+
+function getSetting(key, fallback) {
+  return one('SELECT value FROM settings WHERE key = ?', [key])?.value ?? fallback;
+}
+
+function setSetting(key, value) {
+  run(
+    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
+    [key, String(value)],
+  );
+}
+
+/* ---------------------------------------------------------------------
+   Тренировки
+   --------------------------------------------------------------------- */
+
+function activeWorkout() {
+  return one('SELECT * FROM workouts WHERE finished_at IS NULL ORDER BY id DESC LIMIT 1');
+}
+
+function workoutExercises(workoutId) {
+  return all(`
+    SELECT we.*, e.name,
+      (SELECT COUNT(*) FROM workout_sets s WHERE s.workout_exercise_id = we.id) AS total_sets,
+      (SELECT COUNT(*) FROM workout_sets s WHERE s.workout_exercise_id = we.id AND s.done = 1) AS done_sets
+    FROM workout_exercises we JOIN exercises e ON e.id = we.exercise_id
+    WHERE we.workout_id = ? ORDER BY we.position, we.id`, [workoutId]);
+}
+
+function setsOf(workoutExerciseId) {
+  return all('SELECT * FROM workout_sets WHERE workout_exercise_id = ? ORDER BY set_no', [workoutExerciseId]);
+}
+
+function workoutStats(workoutId) {
+  return one(`
+    SELECT COUNT(*) AS total,
+      COALESCE(SUM(s.done), 0) AS done,
+      COALESCE(SUM(CASE WHEN s.done = 1 THEN COALESCE(s.weight, 0) * COALESCE(s.reps, 0) END), 0) AS tonnage,
+      (SELECT COUNT(*) FROM workout_exercises WHERE workout_id = ?) AS exercises
+    FROM workout_sets s JOIN workout_exercises we ON we.id = s.workout_exercise_id
+    WHERE we.workout_id = ?`, [workoutId, workoutId]);
+}
+
+// Номер упражнения (с 1), с которого продолжать: первое с неотмеченными подходами.
+function nextExerciseIndex(workoutId) {
+  const list = workoutExercises(workoutId);
+  const i = list.findIndex((we) => we.done_sets < we.total_sets);
+  return i === -1 ? 1 : i + 1;
+}
+
+// Последний выполненный результат по упражнению — до указанной тренировки.
+function lastResult(exerciseId, workout) {
+  const prev = one(`
+    SELECT we.id, w.date FROM workout_exercises we JOIN workouts w ON w.id = we.workout_id
+    WHERE we.exercise_id = ? AND w.id <> ? AND w.finished_at IS NOT NULL
+      AND (w.date < ? OR (w.date = ? AND w.id < ?))
+      AND EXISTS (SELECT 1 FROM workout_sets s WHERE s.workout_exercise_id = we.id AND s.done = 1)
+    ORDER BY w.date DESC, w.id DESC LIMIT 1`,
+    [exerciseId, workout.id, workout.date, workout.date, workout.id]);
+  if (!prev) return null;
+  return { date: prev.date, sets: all('SELECT * FROM workout_sets WHERE workout_exercise_id = ? AND done = 1 ORDER BY set_no', [prev.id]) };
+}
+
+// Создаёт тренировку из дня плана: упражнения и подходы копируются как план.
+function startWorkout(dayId) {
+  const running = activeWorkout();
+  if (running) {
+    toast('Сначала завершите текущую тренировку');
+    location.hash = `#workout/${running.id}/${nextExerciseIndex(running.id)}`;
+    return;
+  }
+  const cycle = activeCycle();
+  const day = one('SELECT * FROM days WHERE id = ?', [dayId]);
+  const items = itemsOf(dayId);
+  if (!day || !items.length) {
+    toast('В этом дне пока нет упражнений');
+    return;
+  }
+  const progress = cycleProgress(cycle);
+  let workoutId;
+  tx(() => {
+    db.run(
+      'INSERT INTO workouts (cycle_id, day_id, day_name, week, date) VALUES (?, ?, ?, ?, ?)',
+      [cycle.id, day.id, day.name, progress.state === 'active' ? progress.week : null, isoDate(new Date())],
+    );
+    workoutId = lastId();
+    items.forEach((it, i) => {
+      db.run(
+        `INSERT INTO workout_exercises (workout_id, exercise_id, position, plan_sets, plan_reps, plan_weight)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [workoutId, it.exercise_id, i + 1, it.sets, it.reps, it.weight],
+      );
+      const weId = lastId();
+      for (let n = 1; n <= it.sets; n++) db.run('INSERT INTO workout_sets (workout_exercise_id, set_no) VALUES (?, ?)', [weId, n]);
+    });
+  });
+  location.hash = `#workout/${workoutId}/1`;
+}
+
+function deleteWorkout(workoutId) {
+  tx(() => {
+    db.run(`DELETE FROM workout_sets WHERE workout_exercise_id IN
+            (SELECT id FROM workout_exercises WHERE workout_id = ?)`, [workoutId]);
+    db.run('DELETE FROM workout_exercises WHERE workout_id = ?', [workoutId]);
+    db.run('DELETE FROM workouts WHERE id = ?', [workoutId]);
+  });
+}
+
+// Сколько тренировок стояло в расписании с начала цикла по сегодня и сколько сделано.
+function cycleStats(cycle, days) {
+  const done = one('SELECT COUNT(*) AS n FROM workouts WHERE cycle_id = ? AND finished_at IS NOT NULL', [cycle.id]).n;
+  const start = parseIso(cycle.start_date);
+  const end = new Date(start);
+  end.setDate(end.getDate() + cycle.weeks * 7 - 1);
+  const today = startOfDay(new Date());
+  const last = today < end ? today : end;
+  const scheduled = days.filter((d) => d.weekday != null && d.item_count > 0).map((d) => d.weekday);
+  let planned = 0;
+  for (let d = new Date(start); d <= last; d.setDate(d.getDate() + 1)) {
+    planned += scheduled.filter((w) => w === weekdayIndex(d)).length;
+  }
+  const sets = one(`
+    SELECT COUNT(*) AS total, COALESCE(SUM(s.done), 0) AS done
+    FROM workout_sets s
+      JOIN workout_exercises we ON we.id = s.workout_exercise_id
+      JOIN workouts w ON w.id = we.workout_id
+    WHERE w.cycle_id = ? AND w.finished_at IS NOT NULL`, [cycle.id]);
+  return { done, planned, setsPct: sets.total ? Math.round((sets.done / sets.total) * 100) : null };
+}
+
 /* ---------------------------------------------------------------------
    Фото: сжатие, хранение в IndexedDB, показ
    --------------------------------------------------------------------- */
@@ -534,6 +715,36 @@ function deltaText(value, prev, unit, long = false) {
   return `${diff > 0 ? '+' : '−'}${formatNum(Math.abs(diff))} ${unit}${suffix}`;
 }
 
+// datetime('now') в SQLite — UTC без пояса: «2026-10-16 08:45:40».
+const sqlTime = (value) => new Date(`${value.replace(' ', 'T')}Z`);
+const timeOf = (value) => sqlTime(value).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+const formatClock = (sec) => `${Math.floor(sec / 60)}:${pad(sec % 60)}`;
+const logDate = new Intl.DateTimeFormat('ru-RU', { weekday: 'short', day: 'numeric', month: 'short' });
+const longDate = new Intl.DateTimeFormat('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' });
+
+function formatTonnage(kg) {
+  return kg >= 1000 ? `${formatNum(Math.round(kg / 100) / 10)} т` : `${Math.round(kg)} кг`;
+}
+
+const setText = (s) => (s.weight != null ? `${formatNum(s.weight)} × ${s.reps ?? '—'}` : `${s.reps ?? '—'} повт.`);
+
+// «4 × 5 · 100 кг», если все подходы одинаковые, иначе «100 × 5, 100 × 5, 95 × 6».
+function summarizeSets(sets) {
+  if (!sets.length) return '—';
+  const first = sets[0];
+  if (sets.every((s) => s.weight === first.weight && s.reps === first.reps)) {
+    const weight = first.weight != null ? ` · ${formatNum(first.weight)} кг` : '';
+    return `${sets.length} × ${first.reps ?? '—'}${weight}`;
+  }
+  return sets.map(setText).join(', ');
+}
+
+// План подхода: «100 × 5» или «8–10» без веса.
+function planSetText(we) {
+  const reps = we.plan_reps || '—';
+  return we.plan_weight != null ? `${formatNum(we.plan_weight)} × ${esc(reps)}` : esc(reps);
+}
+
 function parseIntInRange(value, min, max) {
   const n = Number(value);
   return Number.isInteger(n) && n >= min && n <= max ? n : null;
@@ -573,6 +784,8 @@ const ICONS = {
   camera: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
   back: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>',
   next: '<svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
+  edit: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
+  dumbbell: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 7v10M18 7v10M3 10v4M21 10v4M6 12h12"/></svg>',
 };
 
 function emptyState(icon, title, text, action = '') {
@@ -606,6 +819,12 @@ const ui = {
   exGroup: 'Все',
   exQuery: '',
   week: 1, // открытая неделя на экране итогов
+  pickDay: null, // день плана, для которого открыт каталог («Выбрать из каталога»)
+  pickTarget: null, // день, выбранный в панели «Добавить в план»
+  exSelected: new Set(), // отмеченные в каталоге упражнения (в порядке нажатия)
+  exEdit: null, // id своего упражнения в режиме правки или 'new'
+  workoutId: null,
+  exIndex: 1, // номер упражнения на экране тренировки (с 1)
   focus: null, // селектор, на который поставить фокус после отрисовки
 };
 
@@ -628,7 +847,16 @@ function renderCycle() {
   const progress = cycleProgress(cycle);
   const days = daysOf(cycle.id);
   const todayIdx = weekdayIndex(new Date());
-  const totalItems = days.reduce((sum, d) => sum + d.item_count, 0);
+  const stats = cycleStats(cycle, days);
+
+  // Сделанные на этой неделе тренировки — по датам.
+  const monday = mondayOf(new Date());
+  const sunday = new Date(monday);
+  sunday.setDate(sunday.getDate() + 6);
+  const doneByDate = new Map(
+    all('SELECT date, day_name FROM workouts WHERE finished_at IS NOT NULL AND date BETWEEN ? AND ?', [isoDate(monday), isoDate(sunday)])
+      .map((w) => [w.date, w]),
+  );
 
   const status = progress.state === 'upcoming'
     ? `Старт через ${progress.daysLeft} ${plural(progress.daysLeft, 'день', 'дня', 'дней')}`
@@ -644,12 +872,18 @@ function renderCycle() {
   }).join('');
 
   const strip = WEEKDAYS.map((wd, i) => {
+    const date = new Date(monday);
+    date.setDate(date.getDate() + i);
+    const done = doneByDate.get(isoDate(date));
     const day = days.find((d) => d.weekday === i);
     const classes = ['week-day'];
-    if (day) classes.push('has-training');
+    if (day || done) classes.push('has-training');
+    if (done) classes.push('is-done');
     if (i === todayIdx) classes.push('is-today');
-    const tag = day ? esc(day.name || `День ${days.indexOf(day) + 1}`) : '—';
-    return `<div class="${classes.join(' ')}"><span>${wd}</span><b>${tag}</b></div>`;
+    const name = done ? done.day_name : day ? day.name || `День ${days.indexOf(day) + 1}` : '';
+    const tag = name ? esc(name) : done ? 'есть' : '—';
+    const label = `${wd}${done ? ', сделано' : ''}`;
+    return `<div class="${classes.join(' ')}" aria-label="${label}: ${tag}"><span>${wd}</span><b>${done ? ICONS.check : ''}${tag}</b></div>`;
   }).join('');
 
   return `
@@ -661,8 +895,8 @@ function renderCycle() {
       </div>
       <div class="week-bar" style="--weeks: ${cycle.weeks}">${bar}</div>
       <div class="stats">
-        <div class="stat"><span>Тренировочных дней</span><b>${days.length}</b></div>
-        <div class="stat"><span>Упражнений в плане</span><b>${totalItems}</b></div>
+        <div class="stat"><span>Тренировок по плану</span><b>${stats.done} из ${stats.planned}</b></div>
+        <div class="stat"><span>Подходов выполнено</span><b>${stats.setsPct == null ? '—' : `${stats.setsPct}%`}</b></div>
       </div>
       ${cycle.comment ? `
         <div class="comment">
@@ -852,6 +1086,8 @@ function refreshDelta(cycleId, col, value) {
 }
 
 function renderTodayCard(days, todayIdx) {
+  const running = activeWorkout();
+  if (running) return activeWorkoutCard(running);
   if (!days.length) {
     return emptyState(ICONS.plan, 'В плане пока нет дней', 'Добавьте тренировочные дни и упражнения во вкладке «План».', '<a class="btn" href="#plan">Открыть план</a>');
   }
@@ -868,6 +1104,7 @@ function renderTodayCard(days, todayIdx) {
         <div class="muted small">Сегодня</div>
         <div class="today-title">Отдых</div>
         <div class="muted">${nextText}</div>
+        <a class="btn btn--secondary btn--block" href="#start">Тренировка вне расписания</a>
       </section>`;
   }
 
@@ -877,6 +1114,16 @@ function renderTodayCard(days, todayIdx) {
   const more = items.length > 4
     ? `<li class="muted">+ ещё ${items.length - 4} ${plural(items.length - 4, 'упражнение', 'упражнения', 'упражнений')}</li>`
     : '';
+  const doneToday = one(
+    'SELECT id FROM workouts WHERE finished_at IS NOT NULL AND date = ? AND day_id = ? ORDER BY id DESC LIMIT 1',
+    [isoDate(new Date()), day.id],
+  );
+
+  const actions = doneToday
+    ? `<a class="btn btn--secondary btn--block" href="#entry/${doneToday.id}">${ICONS.check} Сделано — открыть запись</a>
+       <a class="link-btn link-btn--center" href="#start">Ещё тренировка</a>`
+    : `<button class="btn btn--block" data-action="start-day" data-day-id="${day.id}" ${items.length ? '' : 'disabled'}>Начать тренировку</button>
+       <a class="link-btn link-btn--center" href="#start">Другая тренировка</a>`;
 
   return `
     <section class="card card--outlined">
@@ -885,7 +1132,20 @@ function renderTodayCard(days, todayIdx) {
         <div class="today-title">${esc(day.name || 'Тренировка')}</div>
       </div>
       ${items.length ? `<ul class="today-list">${shown}${more}</ul>` : '<p class="muted">В этом дне пока нет упражнений.</p>'}
-      <button class="btn btn--block" data-action="start-workout">Начать тренировку</button>
+      ${actions}
+    </section>`;
+}
+
+function activeWorkoutCard(workout) {
+  const stats = workoutStats(workout.id);
+  return `
+    <section class="card card--outlined card--live">
+      <div>
+        <div class="muted small">Идёт тренировка · начата в ${timeOf(workout.started_at)}</div>
+        <div class="today-title">${esc(workout.day_name || 'Тренировка')}</div>
+      </div>
+      <div class="muted">Подходов отмечено: ${stats.done} из ${stats.total}</div>
+      <a class="btn btn--block" href="#workout/${workout.id}/${nextExerciseIndex(workout.id)}">Продолжить тренировку</a>
     </section>`;
 }
 
@@ -994,6 +1254,7 @@ function renderDay(day, index, total) {
           <input name="exercise" type="text" list="exercise-names" placeholder="Добавить упражнение" autocomplete="off" enterkeyhint="done" aria-label="Добавить упражнение в день ${index + 1}">
           <button class="icon-btn icon-btn--accent" type="submit" aria-label="Добавить">${ICONS.plus}</button>
         </form>
+        <a class="btn btn--ghost btn--block" href="#exercises/${day.id}">Выбрать из каталога</a>
 
         <div class="day__actions">
           <button type="button" class="link-btn" data-action="move-day" data-dir="-1" ${index === 0 ? 'disabled' : ''}>↑ Выше</button>
@@ -1035,25 +1296,49 @@ function refreshDaySummary(dayId) {
 }
 
 /* ---------------------------------------------------------------------
-   Экран «Упражнения» (каталог; выбор в план — этап 3)
+   Экран «Упражнения»: каталог, выбор в план, свои упражнения
    --------------------------------------------------------------------- */
 
+const dayLabel = (day, days) => `День ${days.findIndex((d) => d.id === day.id) + 1}${day.name ? ` · ${esc(day.name)}` : ''}`;
+
 function renderExercises() {
+  const cycle = activeCycle();
+  const days = cycle ? daysOf(cycle.id) : [];
+  const pickDay = days.find((d) => d.id === ui.pickDay) ?? null;
+  const canPick = days.length > 0;
+
   const chips = ['Все', ...MUSCLES, 'Свои'].map((g) => `
     <button type="button" class="chip" data-action="ex-group" data-value="${g}" aria-pressed="${ui.exGroup === g}">${g}</button>`).join('');
 
+  const head = pickDay
+    ? `
+      <header class="screen-head screen-head--back">
+        <a class="icon-btn" href="#plan" aria-label="Назад к плану">${ICONS.back}</a>
+        <div class="grow">
+          <div class="eyebrow">В ${dayLabel(pickDay, days)}</div>
+          <h1>Упражнения</h1>
+        </div>
+      </header>`
+    : screenHead('Упражнения', canPick ? 'Отметьте упражнения, чтобы добавить их в план' : 'Каталог');
+
   return `
-    ${screenHead('Упражнения', 'Каталог')}
+    ${head}
     <label class="search">
       ${ICONS.search}
       <span class="sr-only">Поиск упражнения</span>
       <input data-field="ex-query" type="search" placeholder="Поиск упражнения" value="${esc(ui.exQuery)}" autocomplete="off">
     </label>
+    ${ui.exEdit === 'new' ? renderExerciseForm(null) : '<button type="button" class="btn btn--ghost btn--block" data-action="ex-new">+ Своё упражнение</button>'}
     <div class="chips" role="group" aria-label="Группа мышц">${chips}</div>
-    <ul class="list" id="ex-list">${renderExerciseList()}</ul>`;
+    <ul class="list" id="ex-list">${renderExerciseList()}</ul>
+    ${canPick && ui.exSelected.size ? renderPickBar(days, pickDay) : ''}`;
 }
 
 function renderExerciseList() {
+  const cycle = activeCycle();
+  const canPick = !!cycle && one('SELECT COUNT(*) AS n FROM days WHERE cycle_id = ?', [cycle.id]).n > 0;
+  const inDay = new Set(ui.pickDay ? itemsOf(ui.pickDay).map((i) => i.exercise_id) : []);
+
   const where = [];
   const params = [];
   if (ui.exGroup === 'Свои') where.push('custom = 1');
@@ -1064,26 +1349,365 @@ function renderExerciseList() {
   const q = nameKey(ui.exQuery);
   const list = q ? rows.filter((r) => r.name_key.includes(q)) : rows;
 
-  if (!list.length) return '<li class="muted">Ничего не найдено.</li>';
+  if (!list.length) {
+    const create = ui.exQuery.trim() && ui.exEdit !== 'new'
+      ? `<button type="button" class="btn btn--secondary btn--block" data-action="ex-new">Создать «${esc(capitalize(ui.exQuery.trim()))}»</button>`
+      : '';
+    return `<li class="empty-row"><p class="muted">Ничего не найдено.</p>${create}</li>`;
+  }
+
   return list.map((e) => {
-    const meta = e.custom ? 'Своё упражнение' : [e.muscle, e.equipment].filter(Boolean).join(' · ');
+    if (ui.exEdit === e.id) return `<li>${renderExerciseForm(e)}</li>`;
+    const on = ui.exSelected.has(e.id);
+    const meta = [e.custom ? 'своё' : null, e.muscle, e.equipment, inDay.has(e.id) ? 'уже в этом дне' : null]
+      .filter(Boolean).join(' · ');
     return `
-      <li class="list-item">
+      <li class="list-item ${on ? 'is-selected' : ''}" data-ex="${e.id}">
         <div class="grow"><div class="title">${esc(e.name)}</div><div class="meta">${esc(meta)}</div></div>
+        ${e.custom ? `<button type="button" class="icon-btn icon-btn--plain" data-action="ex-edit" aria-label="Изменить: ${esc(e.name)}">${ICONS.edit}</button>` : ''}
+        ${canPick ? `<button type="button" class="toggle-btn" data-action="ex-toggle" aria-pressed="${on}" aria-label="${on ? 'Убрать' : 'Выбрать'}: ${esc(e.name)}">${on ? ICONS.check : ICONS.plus}</button>` : ''}
       </li>`;
   }).join('');
 }
 
+function renderExerciseForm(exercise) {
+  const name = exercise ? exercise.name : capitalize(ui.exQuery.trim());
+  const options = (list, current) => ['<option value="">—</option>']
+    .concat(list.map((v) => `<option value="${esc(v)}" ${current === v ? 'selected' : ''}>${esc(capitalize(v))}</option>`))
+    .join('');
+  return `
+    <form class="card card--outlined ex-form" data-form="exercise" data-id="${exercise?.id ?? ''}">
+      <div class="card-title">${exercise ? 'Своё упражнение' : 'Новое упражнение'}</div>
+      <label class="field">Название
+        <input name="name" type="text" maxlength="60" value="${esc(name)}" required autocomplete="off">
+      </label>
+      <div class="form-grid form-grid--even">
+        <label class="field">Группа мышц
+          <select name="muscle">${options(MUSCLES, exercise?.muscle)}</select>
+        </label>
+        <label class="field">Инвентарь
+          <select name="equipment">${options(EQUIPMENT, exercise?.equipment)}</select>
+        </label>
+      </div>
+      <div class="form-actions">
+        <button class="btn" type="submit">${exercise ? 'Сохранить' : 'Создать'}</button>
+        <button class="link-btn" type="button" data-action="ex-cancel">Отмена</button>
+        ${exercise ? '<button class="link-btn link-btn--danger" type="button" data-action="ex-delete">Удалить</button>' : ''}
+      </div>
+    </form>`;
+}
+
+// Панель внизу: в какой день и сколько упражнений добавить.
+function renderPickBar(days, pickDay) {
+  const target = pickDay?.id ?? (days.some((d) => d.id === ui.pickTarget) ? ui.pickTarget : days[0].id);
+  const select = pickDay ? '' : `
+    <select data-field="pick-target" aria-label="В какой день добавить">
+      ${days.map((d) => `<option value="${d.id}" ${d.id === target ? 'selected' : ''}>${dayLabel(d, days)}</option>`).join('')}
+    </select>`;
+  return `
+    <div class="pick-spacer"></div>
+    <div class="pick-bar">
+      ${select}
+      <button type="button" class="btn" data-action="ex-add-selected" data-target="${target}">Добавить в план · ${ui.exSelected.size}</button>
+    </div>`;
+}
+
 /* ---------------------------------------------------------------------
-   Экран «Дневник» (запись тренировок — этап 4)
+   «Какая тренировка?» — запуск любого дня плана
+   --------------------------------------------------------------------- */
+
+function renderStart() {
+  const head = `
+    <header class="screen-head screen-head--back">
+      <a class="icon-btn" href="#cycle" aria-label="Назад">${ICONS.back}</a>
+      <div class="grow">
+        <div class="eyebrow">${todayLabel()}</div>
+        <h1>Какая тренировка?</h1>
+      </div>
+    </header>`;
+  const running = activeWorkout();
+  if (running) return head + activeWorkoutCard(running);
+  const cycle = activeCycle();
+  if (!cycle) return head + emptyState(ICONS.plan, 'Плана пока нет', 'Сначала составьте план во вкладке «План».', '<a class="btn" href="#plan">Составить план</a>');
+  const days = daysOf(cycle.id);
+  if (!days.length) return head + emptyState(ICONS.plan, 'В плане нет дней', 'Добавьте тренировочные дни во вкладке «План».', '<a class="btn" href="#plan">Открыть план</a>');
+
+  const todayIdx = weekdayIndex(new Date());
+  return `
+    ${head}
+    <ul class="list">
+      ${days.map((d, i) => {
+        const meta = [`${d.item_count} упр.`];
+        if (d.weekday != null) meta.push(WEEKDAYS[d.weekday].toLowerCase());
+        if (d.weekday === todayIdx) meta.push('по расписанию сегодня');
+        return `
+          <li>
+            <button type="button" class="list-item list-item--button" data-action="start-day" data-day-id="${d.id}" ${d.item_count ? '' : 'disabled'}>
+              <div class="grow">
+                <div class="title">День ${i + 1} · ${esc(d.name || 'Без названия')}</div>
+                <div class="meta">${d.item_count ? meta.join(' · ') : 'нет упражнений'}</div>
+              </div>
+              ${ICONS.next}
+            </button>
+          </li>`;
+      }).join('')}
+    </ul>`;
+}
+
+/* ---------------------------------------------------------------------
+   Экран тренировки: одно упражнение, подходы, таймер отдыха
+   --------------------------------------------------------------------- */
+
+function notFound(title) {
+  return screenHead(title) + emptyState(ICONS.log, 'Запись не найдена', 'Возможно, тренировка была удалена.', '<a class="btn" href="#log">Открыть дневник</a>');
+}
+
+function renderWorkout() {
+  const w = one('SELECT * FROM workouts WHERE id = ?', [ui.workoutId]);
+  if (!w) return notFound('Тренировка');
+  const exercises = workoutExercises(w.id);
+  if (!exercises.length) return notFound('Тренировка');
+  const count = exercises.length;
+  const idx = Math.min(Math.max(ui.exIndex, 1), count);
+  ui.exIndex = idx;
+  const we = exercises[idx - 1];
+  const sets = setsOf(we.id);
+  const last = lastResult(we.exercise_id, w);
+  const finished = !!w.finished_at;
+  const planned = { sets: we.plan_sets, reps: we.plan_reps, weight: we.plan_weight };
+
+  const strip = exercises.map((e, i) => {
+    const cls = ['ex-chip'];
+    if (i + 1 === idx) cls.push('is-current');
+    if (e.total_sets && e.done_sets === e.total_sets) cls.push('is-done');
+    return `<a class="${cls.join(' ')}" href="#workout/${w.id}/${i + 1}" aria-label="${i + 1}. ${esc(e.name)}" ${i + 1 === idx ? 'aria-current="step"' : ''}>${i + 1}</a>`;
+  }).join('');
+
+  const rows = sets.map((s) => `
+    <div class="set-grid set-row ${s.done ? 'is-done' : ''}" data-set="${s.id}">
+      <span class="set-no">${s.set_no}</span>
+      <span class="set-plan">${s.set_no <= (we.plan_sets ?? 0) ? planSetText(we) : 'доп.'}</span>
+      <input data-field="set-weight" type="text" inputmode="decimal" value="${formatNum(s.weight)}" placeholder="${we.plan_weight != null ? formatNum(we.plan_weight) : '—'}" autocomplete="off" aria-label="Вес, подход ${s.set_no}">
+      <input data-field="set-reps" type="text" inputmode="numeric" value="${s.reps ?? ''}" placeholder="${esc(we.plan_reps || '—')}" autocomplete="off" aria-label="Повторы, подход ${s.set_no}">
+      <button type="button" class="set-check" data-action="toggle-set" aria-pressed="${!!s.done}" aria-label="${s.done ? 'Снять отметку' : 'Отметить'}: подход ${s.set_no}">${ICONS.check}</button>
+    </div>`).join('');
+
+  let next;
+  if (idx < count) next = `<a class="btn btn--block" href="#workout/${w.id}/${idx + 1}">Следующее упражнение</a>`;
+  else if (!finished) next = '<button type="button" class="btn btn--block" data-action="finish-workout">Завершить тренировку</button>';
+  else next = `<a class="btn btn--block" href="#entry/${w.id}">Готово</a>`;
+
+  return `
+    <header class="screen-head screen-head--back">
+      <a class="icon-btn" href="${finished ? `#entry/${w.id}` : '#cycle'}" aria-label="Назад">${ICONS.back}</a>
+      <div class="grow">
+        <div class="eyebrow">${esc(w.day_name || 'Тренировка')} · упражнение ${idx} из ${count}${finished ? ' · правка записи' : ''}</div>
+        <h1 class="h1--sm">${esc(we.name)}</h1>
+      </div>
+    </header>
+    <nav class="ex-strip" aria-label="Упражнения тренировки">${strip}</nav>
+
+    <section class="stats">
+      <div class="stat"><span>Мой план</span><b class="stat__text">${planLine(planned)}</b></div>
+      <div class="stat"><span>Прошлый раз${last ? ` · ${shortDate.format(parseIso(last.date))}` : ''}</span><b class="stat__text">${last ? summarizeSets(last.sets) : '—'}</b></div>
+    </section>
+
+    <section class="card sets">
+      <div class="set-grid set-grid--head" aria-hidden="true"><span>Подх.</span><span>План</span><span>Вес, кг</span><span>Повт.</span><span></span></div>
+      ${rows}
+      <div class="set-actions">
+        <button type="button" class="btn btn--ghost" data-action="add-set">+ Подход</button>
+        <button type="button" class="link-btn" data-action="remove-set" ${sets.length <= 1 ? 'disabled' : ''}>Убрать последний</button>
+      </div>
+      <p class="muted small lead">Пустые поля при ✓ заполнятся из плана. Сделали иначе — сначала впишите факт.</p>
+    </section>
+
+    ${finished ? '' : renderRestCard()}
+
+    <label class="field">Заметка к упражнению
+      <input data-field="we-note" type="text" maxlength="200" value="${esc(we.note)}" placeholder="Например: тяжело на 4-м подходе" autocomplete="off">
+    </label>
+
+    ${next}
+    ${finished ? '' : '<button type="button" class="link-btn link-btn--danger link-btn--center" data-action="cancel-workout">Отменить тренировку</button>'}`;
+}
+
+/* ---------- Таймер отдыха ---------- */
+
+const rest = { endsAt: 0, timer: null };
+let audioCtx = null;
+
+const restDefault = () => Number(getSetting('rest_seconds', REST_DEFAULT));
+const restLeft = () => Math.max(0, Math.ceil((rest.endsAt - Date.now()) / 1000));
+
+function renderRestCard() {
+  const running = restLeft() > 0;
+  return `
+    <section class="card rest ${running ? 'is-running' : ''}" data-role="rest" aria-live="polite">
+      <div class="rest__time">
+        <span class="muted small">${running ? 'Отдых' : 'Отдых между подходами'}</span>
+        <b data-role="rest-time">${formatClock(running ? restLeft() : restDefault())}</b>
+      </div>
+      <div class="rest__actions">
+        ${running
+          ? `<button type="button" class="pill-btn" data-action="rest-add">+30 с</button>
+             <button type="button" class="pill-btn" data-action="rest-stop">Пропустить</button>`
+          : `<button type="button" class="pill-btn" data-action="rest-default" data-delta="-${REST_STEP}" aria-label="Отдых короче на ${REST_STEP} секунд">−${REST_STEP}</button>
+             <button type="button" class="pill-btn" data-action="rest-default" data-delta="${REST_STEP}" aria-label="Отдых длиннее на ${REST_STEP} секунд">+${REST_STEP}</button>
+             <button type="button" class="pill-btn pill-btn--accent" data-action="rest-start">Старт</button>`}
+      </div>
+    </section>`;
+}
+
+function refreshRestCard() {
+  const card = view.querySelector('[data-role="rest"]');
+  if (card) card.outerHTML = renderRestCard();
+}
+
+function startRest(seconds = restDefault()) {
+  unlockAudio();
+  rest.endsAt = Date.now() + seconds * 1000;
+  clearInterval(rest.timer);
+  rest.timer = setInterval(tickRest, 250);
+  refreshRestCard();
+}
+
+function stopRest() {
+  rest.endsAt = 0;
+  clearInterval(rest.timer);
+  rest.timer = null;
+  refreshRestCard();
+}
+
+function tickRest() {
+  const left = restLeft();
+  if (left > 0) {
+    const el = view.querySelector('[data-role="rest-time"]');
+    if (el) el.textContent = formatClock(left);
+    return;
+  }
+  stopRest();
+  beep();
+  navigator.vibrate?.([200, 100, 200]);
+  toast('Отдых окончен');
+}
+
+// Звук можно включить только после касания — поэтому «разблокируем» его на ✓.
+function unlockAudio() {
+  try {
+    audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  } catch {
+    audioCtx = null;
+  }
+}
+
+function beep() {
+  if (!audioCtx) return;
+  const t = audioCtx.currentTime;
+  [0, 0.25, 0.5].forEach((delay) => {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.frequency.value = 880;
+    gain.gain.setValueAtTime(0.0001, t + delay);
+    gain.gain.exponentialRampToValueAtTime(0.3, t + delay + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + delay + 0.18);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t + delay);
+    osc.stop(t + delay + 0.2);
+  });
+}
+
+/* ---------------------------------------------------------------------
+   «Дневник» и запись тренировки
    --------------------------------------------------------------------- */
 
 function renderLog() {
-  return screenHead('Дневник') + emptyState(
-    ICONS.log,
-    'Записей пока нет',
-    'Здесь появятся ваши тренировки: фактический вес и повторы по каждому подходу.',
-  );
+  const running = activeWorkout();
+  const workouts = all('SELECT * FROM workouts WHERE finished_at IS NOT NULL ORDER BY date DESC, id DESC');
+  const head = screenHead('Дневник', workouts.length
+    ? `${workouts.length} ${plural(workouts.length, 'тренировка', 'тренировки', 'тренировок')}`
+    : '');
+
+  const list = workouts.map((w) => {
+    const s = workoutStats(w.id);
+    const meta = [
+      logDate.format(parseIso(w.date)),
+      `${s.exercises} упр.`,
+      `${s.done}/${s.total} подх.`,
+      s.tonnage ? formatTonnage(s.tonnage) : null,
+    ].filter(Boolean).join(' · ');
+    return `
+      <li>
+        <a class="list-item" href="#entry/${w.id}">
+          <div class="grow">
+            <div class="title">${esc(w.day_name || 'Тренировка')}${w.week ? ` <span class="muted small">· неделя ${w.week}</span>` : ''}</div>
+            <div class="meta">${meta}</div>
+          </div>
+          ${ICONS.next}
+        </a>
+      </li>`;
+  }).join('');
+
+  return `
+    ${head}
+    ${running ? activeWorkoutCard(running) : '<a class="btn btn--ghost btn--block" href="#start">+ Начать тренировку</a>'}
+    ${workouts.length
+      ? `<ul class="list">${list}</ul>`
+      : emptyState(ICONS.log, 'Записей пока нет', 'Здесь появятся ваши тренировки: фактический вес и повторы по каждому подходу.')}`;
+}
+
+function renderEntry() {
+  const w = one('SELECT * FROM workouts WHERE id = ?', [ui.workoutId]);
+  if (!w) return notFound('Дневник');
+  const exercises = workoutExercises(w.id);
+  const stats = workoutStats(w.id);
+  const minutes = w.finished_at ? Math.max(1, Math.round((sqlTime(w.finished_at) - sqlTime(w.started_at)) / 60000)) : null;
+  const date = longDate.format(parseIso(w.date));
+
+  const blocks = exercises.map((we, i) => {
+    const sets = setsOf(we.id);
+    const planned = { sets: we.plan_sets, reps: we.plan_reps, weight: we.plan_weight };
+    return `
+      <section class="card entry-ex">
+        <div class="row-between">
+          <a class="card-title" href="#workout/${w.id}/${i + 1}">${esc(we.name)}</a>
+          <span class="muted small nowrap">план ${planLine(planned)}</span>
+        </div>
+        <ol class="entry-sets">
+          ${sets.map((s) => `
+            <li class="${s.done ? '' : 'is-missed'}">
+              <span class="set-no">${s.set_no}</span>
+              <span>${s.done ? setText(s) : 'не выполнен'}</span>
+              ${s.done ? ICONS.check : ''}
+            </li>`).join('')}
+        </ol>
+        ${we.note ? `<p class="entry-note">${esc(we.note)}</p>` : ''}
+      </section>`;
+  }).join('');
+
+  return `
+    <header class="screen-head screen-head--back">
+      <a class="icon-btn" href="#log" aria-label="Назад к дневнику">${ICONS.back}</a>
+      <div class="grow">
+        <div class="eyebrow">${capitalize(date)}${w.week ? ` · неделя ${w.week}` : ''}</div>
+        <h1>${esc(w.day_name || 'Тренировка')}</h1>
+      </div>
+    </header>
+    ${w.finished_at ? '' : activeWorkoutCard(w)}
+    <section class="stats stats--3">
+      <div class="stat"><span>Время</span><b>${minutes ? `${minutes} мин` : '—'}</b></div>
+      <div class="stat"><span>Подходы</span><b>${stats.done}/${stats.total}</b></div>
+      <div class="stat"><span>Тоннаж</span><b>${stats.tonnage ? formatTonnage(stats.tonnage) : '—'}</b></div>
+    </section>
+    ${blocks}
+    <section class="card">
+      <label class="field">Заметка к тренировке
+        <textarea data-field="workout-note" rows="2" maxlength="1000" placeholder="Самочувствие, что получилось, что нет…">${esc(w.note)}</textarea>
+      </label>
+    </section>
+    ${w.finished_at ? `<a class="btn btn--secondary btn--block" href="#workout/${w.id}/1">Изменить записи</a>` : ''}
+    <button type="button" class="link-btn link-btn--danger link-btn--center" data-action="delete-workout">Удалить тренировку</button>`;
 }
 
 /* ---------------------------------------------------------------------
@@ -1091,8 +1715,18 @@ function renderLog() {
    --------------------------------------------------------------------- */
 
 const view = document.getElementById('view');
-const SCREENS = { cycle: renderCycle, week: renderWeek, plan: renderPlan, exercises: renderExercises, log: renderLog };
-const SCREEN_TAB = { week: 'cycle' }; // экран → подсвеченная вкладка
+const SCREENS = {
+  cycle: renderCycle,
+  week: renderWeek,
+  plan: renderPlan,
+  exercises: renderExercises,
+  log: renderLog,
+  start: renderStart,
+  workout: renderWorkout,
+  entry: renderEntry,
+};
+// экран → подсвеченная вкладка
+const SCREEN_TAB = { week: 'cycle', start: 'cycle', workout: 'log', entry: 'log' };
 
 // Поле комментария растёт вместе с текстом.
 function autoGrow(textarea) {
@@ -1111,9 +1745,17 @@ function render() {
 }
 
 function route() {
-  const [name, arg] = location.hash.slice(1).split('/');
+  const [name, arg, arg2] = location.hash.slice(1).split('/');
   ui.screen = SCREENS[name] ? name : 'cycle';
   if (ui.screen === 'week') ui.week = Number(arg) || 1;
+  if (ui.screen === 'workout' || ui.screen === 'entry') ui.workoutId = Number(arg);
+  if (ui.screen === 'workout') ui.exIndex = Number(arg2) || 1;
+  if (ui.screen === 'exercises') {
+    const pickDay = Number(arg) || null;
+    if (pickDay !== ui.pickDay) ui.exSelected.clear();
+    ui.pickDay = pickDay;
+    ui.exEdit = null;
+  }
   const tab = SCREEN_TAB[ui.screen] ?? ui.screen;
   document.querySelectorAll('.tabbar a').forEach((a) => {
     if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
@@ -1194,6 +1836,27 @@ view.addEventListener('input', (e) => {
       ui.exQuery = el.value;
       document.getElementById('ex-list').innerHTML = renderExerciseList();
       break;
+    case 'pick-target':
+      ui.pickTarget = Number(el.value);
+      view.querySelector('[data-action="ex-add-selected"]').dataset.target = el.value;
+      break;
+    case 'set-weight':
+      run('UPDATE workout_sets SET weight = ? WHERE id = ?', [parseWeight(el.value), closestId(el, 'set')]);
+      break;
+    case 'set-reps': {
+      const reps = el.value.trim() === '' ? null : parseIntInRange(el.value.trim(), 0, 999);
+      run('UPDATE workout_sets SET reps = ? WHERE id = ?', [reps, closestId(el, 'set')]);
+      break;
+    }
+    case 'we-note': {
+      const we = workoutExercises(ui.workoutId)[ui.exIndex - 1];
+      if (we) run('UPDATE workout_exercises SET note = ? WHERE id = ?', [el.value.trim(), we.id]);
+      break;
+    }
+    case 'workout-note':
+      run('UPDATE workouts SET note = ? WHERE id = ?', [el.value.trim(), ui.workoutId]);
+      autoGrow(el);
+      break;
   }
 });
 
@@ -1210,6 +1873,10 @@ view.addEventListener('change', (e) => {
   }
   if (field === 'checkin' && el.dataset.col !== 'results') {
     el.value = formatNum(checkinOf(activeCycle().id, ui.week)?.[el.dataset.col]);
+  }
+  if (field === 'set-weight' || field === 'set-reps') {
+    const s = one('SELECT weight, reps FROM workout_sets WHERE id = ?', [closestId(el, 'set')]);
+    el.value = field === 'set-weight' ? formatNum(s.weight) : s.reps ?? '';
   }
 });
 
@@ -1271,11 +1938,156 @@ view.addEventListener('click', (e) => {
       ui.exGroup = btn.dataset.value;
       render();
       break;
-    case 'start-workout':
-      toast('Запись тренировки — на следующем этапе');
-      break;
     case 'open-photo':
       openViewer(btn.dataset.pose);
+      break;
+
+    /* ---- каталог упражнений ---- */
+    case 'ex-toggle': {
+      const id = closestId(btn, 'ex');
+      if (ui.exSelected.has(id)) ui.exSelected.delete(id);
+      else ui.exSelected.add(id);
+      render();
+      break;
+    }
+    case 'ex-new':
+      ui.exEdit = 'new';
+      ui.focus = '[data-form="exercise"] input[name="name"]';
+      render();
+      break;
+    case 'ex-edit':
+      ui.exEdit = closestId(btn, 'ex');
+      ui.focus = '[data-form="exercise"] input[name="name"]';
+      render();
+      break;
+    case 'ex-cancel':
+      ui.exEdit = null;
+      render();
+      break;
+    case 'ex-delete': {
+      const id = Number(btn.closest('form').dataset.id);
+      const ex = one('SELECT name FROM exercises WHERE id = ?', [id]);
+      const used = one(`SELECT
+        (SELECT COUNT(*) FROM day_exercises WHERE exercise_id = ?) AS plan,
+        (SELECT COUNT(*) FROM workout_exercises WHERE exercise_id = ?) AS log`, [id, id]);
+      if (used.log) {
+        toast('Упражнение есть в дневнике — удалить нельзя');
+        return;
+      }
+      const question = used.plan
+        ? `«${ex.name}» есть в плане. Удалить упражнение и убрать его из плана?`
+        : `Удалить «${ex.name}»?`;
+      if (!confirm(question)) return;
+      tx(() => {
+        db.run('DELETE FROM day_exercises WHERE exercise_id = ?', [id]);
+        db.run('DELETE FROM exercises WHERE id = ?', [id]);
+      });
+      ui.exSelected.delete(id);
+      ui.exEdit = null;
+      render();
+      toast('Упражнение удалено');
+      break;
+    }
+    case 'ex-add-selected': {
+      const dayId = Number(btn.dataset.target);
+      const ids = [...ui.exSelected];
+      tx(() => {
+        let position = nextPosition('day_exercises', 'day_id', dayId);
+        for (const id of ids) {
+          db.run('INSERT INTO day_exercises (day_id, exercise_id, position) VALUES (?, ?, ?)', [dayId, id, position++]);
+        }
+      });
+      ui.exSelected.clear();
+      ui.openDays.add(dayId);
+      toast(`Добавлено: ${ids.length} ${plural(ids.length, 'упражнение', 'упражнения', 'упражнений')}`);
+      location.hash = '#plan';
+      break;
+    }
+
+    /* ---- тренировка ---- */
+    case 'start-day':
+      startWorkout(Number(btn.dataset.dayId));
+      break;
+    case 'toggle-set': {
+      const setId = closestId(btn, 'set');
+      const s = one(`
+        SELECT ws.*, we.plan_reps, we.plan_weight FROM workout_sets ws
+        JOIN workout_exercises we ON we.id = ws.workout_exercise_id WHERE ws.id = ?`, [setId]);
+      if (s.done) {
+        run('UPDATE workout_sets SET done = 0 WHERE id = ?', [setId]);
+        render();
+        break;
+      }
+      // Пустые поля = «как в плане». Повторы берём из плана, только если там число.
+      const planReps = /^\d+$/.test(s.plan_reps.trim()) ? Number(s.plan_reps) : null;
+      const reps = s.reps ?? planReps;
+      if (reps == null) {
+        ui.focus = `[data-set="${setId}"] [data-field="set-reps"]`;
+        render();
+        toast('Сколько повторов?');
+        break;
+      }
+      run('UPDATE workout_sets SET weight = ?, reps = ?, done = 1 WHERE id = ?', [s.weight ?? s.plan_weight, reps, setId]);
+      const workout = one('SELECT finished_at FROM workouts WHERE id = ?', [ui.workoutId]);
+      render();
+      if (!workout.finished_at) startRest();
+      break;
+    }
+    case 'add-set': {
+      const we = workoutExercises(ui.workoutId)[ui.exIndex - 1];
+      const n = one('SELECT COALESCE(MAX(set_no), 0) + 1 AS n FROM workout_sets WHERE workout_exercise_id = ?', [we.id]).n;
+      run('INSERT INTO workout_sets (workout_exercise_id, set_no) VALUES (?, ?)', [we.id, n]);
+      render();
+      break;
+    }
+    case 'remove-set': {
+      const we = workoutExercises(ui.workoutId)[ui.exIndex - 1];
+      const lastSet = one('SELECT * FROM workout_sets WHERE workout_exercise_id = ? ORDER BY set_no DESC LIMIT 1', [we.id]);
+      if (lastSet.done && !confirm(`Подход ${lastSet.set_no} уже отмечен. Убрать его?`)) return;
+      run('DELETE FROM workout_sets WHERE id = ?', [lastSet.id]);
+      render();
+      break;
+    }
+    case 'rest-start':
+      startRest();
+      break;
+    case 'rest-stop':
+      stopRest();
+      break;
+    case 'rest-add':
+      rest.endsAt += 30 * 1000;
+      tickRest();
+      break;
+    case 'rest-default': {
+      const seconds = Math.min(600, Math.max(REST_STEP, restDefault() + Number(btn.dataset.delta)));
+      setSetting('rest_seconds', seconds);
+      refreshRestCard();
+      break;
+    }
+    case 'finish-workout': {
+      const stats = workoutStats(ui.workoutId);
+      const left = stats.total - stats.done;
+      if (left && !confirm(`Не отмечено подходов: ${left}. Завершить тренировку?`)) return;
+      run("UPDATE workouts SET finished_at = datetime('now') WHERE id = ?", [ui.workoutId]);
+      stopRest();
+      flush();
+      toast('Тренировка сохранена');
+      location.hash = `#entry/${ui.workoutId}`;
+      break;
+    }
+    case 'cancel-workout':
+      if (!confirm('Отменить тренировку? Отмеченные подходы не сохранятся.')) return;
+      deleteWorkout(ui.workoutId);
+      stopRest();
+      toast('Тренировка отменена');
+      location.hash = '#cycle';
+      break;
+    case 'delete-workout':
+      if (!confirm('Удалить эту тренировку из дневника?')) return;
+      deleteWorkout(ui.workoutId);
+      stopRest();
+      toast('Тренировка удалена');
+      location.hash = '#log';
       break;
   }
 });
@@ -1363,6 +2175,37 @@ view.addEventListener('submit', (e) => {
     ui.focus = `[data-day="${dayId}"] [data-field="day-name"]`;
     render();
     toast('Цикл создан');
+    return;
+  }
+
+  if (form.dataset.form === 'exercise') {
+    const id = Number(form.dataset.id) || null;
+    const name = capitalize(form.elements.name.value.trim().replace(/\s+/g, ' '));
+    const muscle = form.elements.muscle.value || null;
+    const equipment = form.elements.equipment.value || null;
+    if (!name) {
+      toast('Введите название');
+      return;
+    }
+    const twin = exerciseByName(name);
+    if (twin && twin.id !== id) {
+      toast('Такое упражнение уже есть');
+      return;
+    }
+    if (id) {
+      run('UPDATE exercises SET name = ?, name_key = ?, muscle = ?, equipment = ? WHERE id = ?', [name, nameKey(name), muscle, equipment, id]);
+      toast('Сохранено');
+    } else {
+      const newId = insert(
+        'INSERT INTO exercises (name, name_key, muscle, equipment, custom) VALUES (?, ?, ?, ?, 1)',
+        [name, nameKey(name), muscle, equipment],
+      );
+      if (activeCycle()) ui.exSelected.add(newId);
+      ui.exQuery = '';
+      toast('Упражнение создано');
+    }
+    ui.exEdit = null;
+    render();
     return;
   }
 
