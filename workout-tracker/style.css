@@ -418,6 +418,19 @@ input[type="number"] { -moz-appearance: textfield; }
   font-weight: 700;
 }
 .pill-btn:disabled { opacity: .35; cursor: default; }
+.pill-btn.pill-btn--danger { flex: none; border-color: #5A3A36; color: #FF8A7A; }
+
+.workout-head { display: flex; flex-direction: column; gap: 10px; }
+.workout-head__bar { display: flex; align-items: center; gap: 12px; }
+.workout-head .eyebrow { font-size: 14px; color: var(--muted); }
+.workout-head h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
 
 .ex-actions, .day__actions { display: flex; gap: 4px; flex-wrap: wrap; }
 .day__actions { border-top: 1px solid var(--line); padding-top: 6px; }
@@ -708,7 +721,9 @@ a.list-item { color: inherit; }
 
 .rest { flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; }
 .rest.is-running { border: 1px solid var(--accent); }
-.rest__time { display: flex; flex-direction: column; gap: 2px; }
+.rest__time { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rest .rest__actions { flex: none; flex-wrap: nowrap; }
+.rest .pill-btn { padding: 0 10px; }
 .rest__time b { font-family: var(--font-display); font-size: 24px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .rest__actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .pill-btn {

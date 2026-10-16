@@ -1469,6 +1469,7 @@ function activeWorkoutCard(workout) {
       </div>
       <div class="muted">Подходов отмечено: ${stats.done} из ${stats.total}</div>
       <a class="btn btn--block" href="#workout/${workout.id}/${nextExerciseIndex(workout.id)}">Продолжить тренировку</a>
+      <button type="button" class="link-btn link-btn--danger link-btn--center" data-action="cancel-workout" data-workout-id="${workout.id}">Отменить тренировку</button>
     </section>`;
 }
 
@@ -1841,12 +1842,13 @@ function renderWorkout() {
   else next = `<a class="btn btn--block" href="#entry/${w.id}">Готово</a>`;
 
   return `
-    <header class="screen-head screen-head--back">
-      <a class="icon-btn" href="${finished ? `#entry/${w.id}` : '#cycle'}" aria-label="Назад">${ICONS.back}</a>
-      <div class="grow">
-        <div class="eyebrow">${esc(w.day_name || 'Тренировка')} · упражнение ${idx} из ${count}${finished ? ' · правка записи' : ''}</div>
-        <h1 class="h1--sm">${esc(we.name)}</h1>
+    <header class="workout-head">
+      <div class="workout-head__bar">
+        <a class="icon-btn" href="${finished ? `#entry/${w.id}` : '#cycle'}" aria-label="Назад">${ICONS.back}</a>
+        <div class="eyebrow grow">${esc(w.day_name || 'Тренировка')} · ${idx} из ${count}${finished ? ' · правка записи' : ''}</div>
+        ${finished ? '' : `<button type="button" class="pill-btn pill-btn--danger" data-action="cancel-workout" data-workout-id="${w.id}">Отменить</button>`}
       </div>
+      <h1>${esc(we.name)}</h1>
     </header>
     <nav class="ex-strip" aria-label="Упражнения тренировки">${strip}</nav>
 
@@ -1871,8 +1873,7 @@ function renderWorkout() {
       <input data-field="we-note" type="text" maxlength="200" value="${esc(we.note)}" placeholder="Например: тяжело на 4-м подходе" autocomplete="off">
     </label>
 
-    ${next}
-    ${finished ? '' : '<button type="button" class="link-btn link-btn--danger link-btn--center" data-action="cancel-workout">Отменить тренировку</button>'}`;
+    ${next}`;
 }
 
 /* ---------- Таймер отдыха ---------- */
@@ -1890,9 +1891,7 @@ function renderRestCard() {
   const running = restLeft() > 0;
   const we = currentWorkoutExercise();
   const seconds = restFor(we);
-  const label = running
-    ? 'Отдых'
-    : `Отдых для этого упражнения${we?.plan_rest == null ? ' · по умолчанию' : ''}`;
+  const label = running ? 'Отдых' : we?.plan_rest == null ? 'Отдых · по умолчанию' : 'Отдых упражнения';
   return `
     <section class="card rest ${running ? 'is-running' : ''}" data-role="rest" aria-live="polite">
       <div class="rest__time">
@@ -2484,13 +2483,28 @@ view.addEventListener('click', (e) => {
       location.hash = `#entry/${ui.workoutId}`;
       break;
     }
-    case 'cancel-workout':
-      if (!confirm('Отменить тренировку? Отмеченные подходы не сохранятся.')) return;
-      deleteWorkout(ui.workoutId);
+    case 'cancel-workout': {
+      // Отмена = тренировки не было: запись удаляется целиком, статистика и «Прошлый раз» не меняются.
+      const id = Number(btn.dataset.workoutId);
+      const recorded = one(`
+        SELECT
+          (SELECT COUNT(*) FROM workout_sets s JOIN workout_exercises we ON we.id = s.workout_exercise_id
+           WHERE we.workout_id = ? AND (s.done = 1 OR s.weight IS NOT NULL OR s.reps IS NOT NULL)) AS sets,
+          (SELECT COUNT(*) FROM workout_exercises WHERE workout_id = ? AND note <> '') AS notes`, [id, id]);
+      // Ничего не записано — отменяем сразу, без вопросов.
+      if (recorded.sets || recorded.notes) {
+        const what = recorded.sets
+          ? `Записано подходов: ${recorded.sets}.`
+          : 'Есть заметки к упражнениям.';
+        if (!confirm(`Отменить тренировку? ${what} Всё удалится, как будто тренировку не начинали.`)) return;
+      }
+      deleteWorkout(id);
       stopRest();
       toast('Тренировка отменена');
-      location.hash = '#cycle';
+      if (location.hash === '#cycle') render();
+      else location.hash = '#cycle';
       break;
+    }
     case 'delete-workout':
       if (!confirm('Удалить эту тренировку из дневника?')) return;
       deleteWorkout(ui.workoutId);
