@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Выбор упражнений</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700&amp;family=Manrope:wght@400;500;700&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#F2F2EE;text-decoration:none}a:hover{color:#FFFFFF}
+input::placeholder{color:#8A8D93}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; position: relative; overflow: hidden; background: #0F1012; color: #F2F2EE; font-family: Manrope, sans-serif; box-sizing: border-box; padding: 56px 20px 100px; display: flex; flex-direction: column; gap: 16px">
+  <header style="display: flex; align-items: center; gap: 12px">
+    <a href="Plan.dc.html" aria-label="Назад к плану" style="width: 44px; height: 44px; border-radius: 22px; background: #1A1C20; display: flex; align-items: center; justify-content: center"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg></a>
+    <div style="display: flex; flex-direction: column; gap: 2px">
+      <span style="font-size: 12px; color: #9A9DA3">В День 2 · Тяга</span>
+      <h1 style="margin: 0; font-family: Unbounded, sans-serif; font-size: 22px; font-weight: 700">Упражнения</h1>
+    </div>
+  </header>
+
+  <label style="display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 14px; border-radius: 14px; background: #1A1C20; color: #9A9DA3">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg>
+    <span style="position: absolute; width: 1px; height: 1px; overflow: hidden">Поиск упражнения</span>
+    <input type="search" placeholder="Поиск упражнения" style="flex: 1; border: none; background: transparent; color: #F2F2EE; font-family: Manrope, sans-serif; font-size: 15px; outline: none">
+  </label>
+
+  <button style="height: 44px; border-radius: 14px; border: 1px dashed #4A4E55; background: transparent; color: {{accent}}; font-family: Manrope, sans-serif; font-size: 14px; font-weight: 700">+ Своё упражнение</button>
+
+  <div role="group" aria-label="Группа мышц" style="display: flex; gap: 8px; flex-wrap: wrap">
+    <sc-for list="{{chips}}" as="c" hint-placeholder-count="5">
+      <button onClick="{{c.pick}}" style="{{c.style}}">{{c.name}}</button>
+    </sc-for>
+  </div>
+
+  <ul style="margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px">
+    <sc-for list="{{list}}" as="e" hint-placeholder-count="6">
+      <li style="display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 16px; background: #1A1C20">
+        <div style="flex: 1; display: flex; flex-direction: column; gap: 2px">
+          <span style="font-size: 15px; font-weight: 500">{{e.n}}</span>
+          <span style="font-size: 12px; color: #9A9DA3">{{e.m}}</span>
+        </div>
+        <button onClick="{{e.toggle}}" aria-label="{{e.aria}}" style="{{e.btn}}">
+          <sc-if value="{{e.on}}" hint-placeholder-val="{{ false }}">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg>
+          </sc-if>
+          <sc-if value="{{e.off}}" hint-placeholder-val="{{ true }}">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+          </sc-if>
+        </button>
+      </li>
+    </sc-for>
+  </ul>
+
+  <a href="Plan.dc.html" style="position: absolute; left: 20px; right: 20px; bottom: 100px; height: 52px; border-radius: 16px; background: {{accent}}; color: #0F1012; font-weight: 700; font-size: 16px; display: flex; align-items: center; justify-content: center">Добавить в план · {{selCount}}</a>
+
+  <nav aria-label="Разделы" style="position: absolute; left: 0; right: 0; bottom: 0; height: 84px; box-sizing: border-box; padding: 8px 8px 24px; background: #141518; border-top: 1px solid #24272C; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr))">
+    <a href="Main.dc.html" style="color: #9A9DA3; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"></path><path d="M21 4v5h-5"></path></svg>Цикл</a>
+    <a href="Plan.dc.html" style="color: #9A9DA3; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"></rect><path d="M8 8h8M8 12h8M8 16h5"></path></svg>План</a>
+    <a href="Exercises.dc.html" style="color: {{accent}}; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px; font-weight: 700"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 7v10M18 7v10M3 10v4M21 10v4M6 12h12"></path></svg>Упражнения</a>
+    <a href="Log.dc.html" style="color: #9A9DA3; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 19V5M4 19h16M8 15l4-4 3 3 5-6"></path></svg>Дневник</a>
+  </nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#C8F25A","options":["#C8F25A","#5AD2F2","#FF8A3D"]},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { group: 'Спина', sel: { 'Подтягивания': true, 'Тяга верхнего блока': true } }; }
+  renderVals() {
+    const accent = this.props.accent ?? '#C8F25A';
+    const all = [
+      { n: 'Подтягивания', m: 'Спина · свой вес', g: 'Спина' },
+      { n: 'Тяга верхнего блока', m: 'Спина · тренажёр', g: 'Спина' },
+      { n: 'Тяга гантели одной рукой', m: 'Спина · гантели', g: 'Спина' },
+      { n: 'Тяга нижнего блока', m: 'Спина · тренажёр', g: 'Спина' },
+      { n: 'Гиперэкстензия', m: 'Спина · свой вес', g: 'Спина' },
+      { n: 'Жим штанги лёжа', m: 'Грудь · штанга', g: 'Грудь' },
+      { n: 'Разводка гантелей', m: 'Грудь · гантели', g: 'Грудь' },
+      { n: 'Присед со штангой', m: 'Ноги · штанга', g: 'Ноги' },
+      { n: 'Жим ногами', m: 'Ноги · тренажёр', g: 'Ноги' },
+      { n: 'Жим стоя', m: 'Плечи · штанга', g: 'Плечи' },
+      { n: 'Подъём на бицепс', m: 'Руки · штанга', g: 'Руки' }
+    ];
+    const chipBase = 'height: 36px; padding: 0 14px; border-radius: 18px; font-family: Manrope, sans-serif; font-size: 13px; ';
+    const chips = ['Все', 'Спина', 'Грудь', 'Ноги', 'Плечи', 'Руки'].map((name) => ({
+      name,
+      pick: () => this.setState({ group: name }),
+      style: chipBase + (this.state.group === name ? 'border: none; background: #F2F2EE; color: #0F1012; font-weight: 700;' : 'border: 1px solid #2E3137; background: transparent; color: #C4C6CB;')
+    }));
+    const sel = this.state.sel;
+    const list = all.filter((e) => this.state.group === 'Все' || e.g === this.state.group).slice(0, 4).map((e) => {
+      const on = !!sel[e.n];
+      return { ...e, on, off: !on,
+        aria: (on ? 'Убрать: ' : 'Добавить: ') + e.n,
+        toggle: () => this.setState({ sel: { ...sel, [e.n]: !on } }),
+        btn: 'width: 44px; height: 44px; border-radius: 22px; display: flex; align-items: center; justify-content: center; ' + (on ? 'border: none; background: ' + accent + '; color: #0F1012;' : 'border: 1px solid #3A3D43; background: transparent; color: #F2F2EE;') };
+    });
+    const selCount = Object.values(sel).filter(Boolean).length;
+    return { accent, chips, list, selCount };
+  }
+}
+</script>
+</body>
+</html>

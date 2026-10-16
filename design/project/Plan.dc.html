@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Мой план</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700&amp;family=Manrope:wght@400;500;700&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#F2F2EE;text-decoration:none}a:hover{color:#FFFFFF}
+input::placeholder{color:#8A8D93}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; position: relative; overflow: hidden; background: #0F1012; color: #F2F2EE; font-family: Manrope, sans-serif; box-sizing: border-box; padding: 56px 20px 100px; display: flex; flex-direction: column; gap: 14px">
+  <header style="display: flex; justify-content: space-between; align-items: center">
+    <h1 style="margin: 0; font-family: Unbounded, sans-serif; font-size: 26px; font-weight: 700">Мой план</h1>
+    <button style="height: 44px; padding: 0 18px; border-radius: 22px; border: none; background: {{accent}}; color: #0F1012; font-family: Manrope, sans-serif; font-size: 14px; font-weight: 700">Сохранить</button>
+  </header>
+
+  <section style="background: #1A1C20; border-radius: 20px; padding: 14px; display: grid; grid-template-columns: 2fr 1fr; gap: 10px">
+    <label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #9A9DA3">Название цикла
+      <input type="text" value="Осень, сила" style="height: 44px; border-radius: 12px; border: 1px solid #3A3D43; background: #0F1012; color: #F2F2EE; padding: 0 12px; font-family: Manrope, sans-serif; font-size: 15px; font-weight: 700">
+    </label>
+    <label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #9A9DA3">Недель
+      <input type="number" value="8" style="height: 44px; border-radius: 12px; border: 1px solid #3A3D43; background: #0F1012; color: #F2F2EE; padding: 0 12px; font-family: Manrope, sans-serif; font-size: 15px; font-weight: 700">
+    </label>
+  </section>
+
+  <section style="background: #1A1C20; border-radius: 20px; padding: 14px; display: flex; flex-direction: column; gap: 10px; border: 1px solid #2E3137">
+    <div style="display: flex; gap: 10px; align-items: flex-end">
+      <label style="flex: 1; display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #9A9DA3">День 2 · среда
+        <input type="text" value="Тяга" style="height: 44px; border-radius: 12px; border: 1px solid #3A3D43; background: #0F1012; color: #F2F2EE; padding: 0 12px; font-family: Unbounded, sans-serif; font-size: 16px">
+      </label>
+    </div>
+    <div style="display: grid; grid-template-columns: 1fr 44px 44px 56px; gap: 6px; font-size: 11px; color: #9A9DA3; padding: 0 2px">
+      <span>Упражнение</span><span>Подх.</span><span>Повт.</span><span>Кг</span>
+    </div>
+    <sc-for list="{{rows}}" as="r" hint-placeholder-count="3">
+      <div style="display: grid; grid-template-columns: 1fr 44px 44px 56px; gap: 6px; align-items: center">
+        <span style="font-size: 14px; padding: 10px; border-radius: 10px; background: #24272C; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.n}}</span>
+        <input type="number" aria-label="{{r.a1}}" value="{{r.s}}" style="height: 40px; width: 100%; box-sizing: border-box; border-radius: 10px; border: 1px solid #3A3D43; background: #0F1012; color: #F2F2EE; text-align: center; font-family: Manrope, sans-serif; font-size: 15px; font-weight: 700">
+        <input type="text" aria-label="{{r.a2}}" value="{{r.r}}" style="height: 40px; width: 100%; box-sizing: border-box; border-radius: 10px; border: 1px solid #3A3D43; background: #0F1012; color: #F2F2EE; text-align: center; font-family: Manrope, sans-serif; font-size: 15px; font-weight: 700">
+        <input type="number" aria-label="{{r.a3}}" value="{{r.kg}}" placeholder="—" style="height: 40px; width: 100%; box-sizing: border-box; border-radius: 10px; border: 1px solid #3A3D43; background: #0F1012; color: #F2F2EE; text-align: center; font-family: Manrope, sans-serif; font-size: 15px; font-weight: 700">
+      </div>
+    </sc-for>
+    <a href="Exercises.dc.html" style="height: 44px; border-radius: 12px; border: 1px dashed #4A4E55; color: {{accent}}; font-size: 14px; font-weight: 700; display: flex; align-items: center; justify-content: center">+ Упражнение</a>
+  </section>
+
+  <div style="display: flex; flex-direction: column; gap: 8px">
+    <div style="display: flex; justify-content: space-between; align-items: center; padding: 14px; border-radius: 16px; background: #1A1C20"><span style="font-size: 15px">День 1 · Жим</span><span style="font-size: 13px; color: #9A9DA3">5 упр. · пн</span></div>
+    <div style="display: flex; justify-content: space-between; align-items: center; padding: 14px; border-radius: 16px; background: #1A1C20"><span style="font-size: 15px">День 3 · Ноги</span><span style="font-size: 13px; color: #9A9DA3">4 упр. · пт</span></div>
+  </div>
+
+  <button style="height: 48px; border-radius: 16px; border: 1px dashed #4A4E55; background: transparent; color: #C4C6CB; font-family: Manrope, sans-serif; font-size: 15px; font-weight: 700">+ Добавить день</button>
+
+  <nav aria-label="Разделы" style="position: absolute; left: 0; right: 0; bottom: 0; height: 84px; box-sizing: border-box; padding: 8px 8px 24px; background: #141518; border-top: 1px solid #24272C; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr))">
+    <a href="Main.dc.html" style="color: #9A9DA3; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"></path><path d="M21 4v5h-5"></path></svg>Цикл</a>
+    <a href="Plan.dc.html" style="color: {{accent}}; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px; font-weight: 700"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"></rect><path d="M8 8h8M8 12h8M8 16h5"></path></svg>План</a>
+    <a href="Exercises.dc.html" style="color: #9A9DA3; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 7v10M18 7v10M3 10v4M21 10v4M6 12h12"></path></svg>Упражнения</a>
+    <a href="Log.dc.html" style="color: #9A9DA3; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 19V5M4 19h16M8 15l4-4 3 3 5-6"></path></svg>Дневник</a>
+  </nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#C8F25A","options":["#C8F25A","#5AD2F2","#FF8A3D"]},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const rows = [
+      { n: 'Становая тяга', s: '4', r: '5', kg: '100' },
+      { n: 'Тяга штанги в наклоне', s: '4', r: '8', kg: '60' },
+      { n: 'Подтягивания', s: '3', r: 'макс', kg: '' }
+    ].map((x) => ({ ...x, a1: 'Подходы: ' + x.n, a2: 'Повторы: ' + x.n, a3: 'Вес: ' + x.n }));
+    return { accent: this.props.accent ?? '#C8F25A', rows };
+  }
+}
+</script>
+</body>
+</html>
