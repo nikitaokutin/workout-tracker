@@ -183,6 +183,26 @@ test('rest-fire: подписка истекла — 200, чтобы QStash не
   assert.equal((await res.json()).expired, true);
 });
 
+test('rest-fire: Apple отверг токен (400) — 200 без повторов, сбой сервиса (503) — 502 для повтора', async () => {
+  const raw = JSON.stringify({ subscription, title: 't', body: 'b' });
+  const call = async () => fire(post(FIRE_URL, raw, { 'Upstash-Signature': sign(raw, 'sig_current') }));
+  webpush.sendNotification = async () => {
+    const err = new Error('BadDeviceToken');
+    err.statusCode = 400;
+    err.body = '{"reason":"BadDeviceToken"}';
+    throw err;
+  };
+  const rejected = await call();
+  assert.equal(rejected.status, 200);
+  assert.equal((await rejected.json()).rejected, 400);
+  webpush.sendNotification = async () => {
+    const err = new Error('Unavailable');
+    err.statusCode = 503;
+    throw err;
+  };
+  assert.equal((await call()).status, 502);
+});
+
 test('ключи из tools/make-vapid-keys.js подходят библиотеке web-push', async () => {
   const ecdh = crypto.createECDH('prime256v1');
   ecdh.generateKeys();
