@@ -533,46 +533,6 @@ function workoutStats(workoutId) {
     WHERE we.workout_id = ?`, [workoutId, workoutId]);
 }
 
-/* ---------- Рекорды (геймификация: UI/UX Pro Max, Fitness — «Achievement unlocks») ----------
-   Рекорд — выполненный подход с весом больше, чем в любой прошлой завершённой тренировке
-   этого упражнения. Первая тренировка упражнения рекордом не считается: не с чем сравнить. */
-
-function prevBest(exerciseId, workout) {
-  return one(`
-    SELECT MAX(s.weight) AS w FROM workout_sets s
-      JOIN workout_exercises we ON we.id = s.workout_exercise_id
-      JOIN workouts w ON w.id = we.workout_id
-    WHERE we.exercise_id = ? AND s.done = 1 AND s.weight IS NOT NULL AND w.finished_at IS NOT NULL
-      AND w.id <> ? AND (w.date < ? OR (w.date = ? AND w.id < ?))`,
-    [exerciseId, workout.id, workout.date, workout.date, workout.id]).w;
-}
-
-const isPr = (set, best) => !!set.done && set.weight != null && best != null && set.weight > best;
-
-// Сколько упражнений с рекордом в тренировке.
-function workoutPrCount(workout) {
-  return workoutExercises(workout.id).filter((we) => {
-    const best = prevBest(we.exercise_id, workout);
-    return setsOf(we.id).some((s) => isPr(s, best));
-  }).length;
-}
-
-// Рекорды за цикл: упражнения-тренировки, где побит прошлый лучший вес.
-function cyclePrCount(cycleId) {
-  return one(`
-    SELECT COUNT(DISTINCT we.id) AS n FROM workout_sets s
-      JOIN workout_exercises we ON we.id = s.workout_exercise_id
-      JOIN workouts w ON w.id = we.workout_id
-    WHERE w.cycle_id = ? AND w.finished_at IS NOT NULL AND s.done = 1 AND s.weight IS NOT NULL
-      AND s.weight > (
-        SELECT MAX(s2.weight) FROM workout_sets s2
-          JOIN workout_exercises we2 ON we2.id = s2.workout_exercise_id
-          JOIN workouts w2 ON w2.id = we2.workout_id
-        WHERE we2.exercise_id = we.exercise_id AND s2.done = 1 AND w2.finished_at IS NOT NULL
-          AND (w2.date < w.date OR (w2.date = w.date AND w2.id < w.id))
-      )`, [cycleId]).n;
-}
-
 // Номер упражнения (с 1), с которого продолжать: первое с неотмеченными подходами.
 function nextExerciseIndex(workoutId) {
   const list = workoutExercises(workoutId);
@@ -1018,12 +978,9 @@ function planLine(item) {
 }
 
 let toastTimer = null;
-function toast(message, kind = '') {
+function toast(message) {
   const el = document.getElementById('toast');
-  el.className = kind === 'pr' ? 'toast toast--pr' : 'toast';
-  el.innerHTML = `${kind === 'pr' ? ICONS.trophy : ''}<span>${esc(message)}</span>`;
-  // Принудительный reflow, чтобы анимация появления сработала и при повторном сообщении.
-  void el.offsetWidth;
+  el.textContent = message;
   el.classList.add('is-visible');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('is-visible'), 2200);
@@ -1042,33 +999,7 @@ const ICONS = {
   next: '<svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
   edit: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
   dumbbell: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 7v10M18 7v10M3 10v4M21 10v4M6 12h12"/></svg>',
-  trophy: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4h8v6a4 4 0 0 1-8 0z"/><path d="M8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4M12 14v4M8 20h8"/></svg>',
 };
-
-// Кольцо прогресса (UI/UX Pro Max, Fitness: «Progress ring animations»).
-function ring({ value, total, label, sub, aria, size = 104, stroke = 10, tone = '' }) {
-  const r = (size - stroke) / 2;
-  const c = +(2 * Math.PI * r).toFixed(2);
-  const share = total > 0 ? Math.min(1, Math.max(0, value / total)) : 0;
-  const center = size / 2;
-  return `
-    <div class="ring ${tone}" style="--size: ${size}px" role="img" aria-label="${aria}">
-      <svg viewBox="0 0 ${size} ${size}" aria-hidden="true">
-        <circle class="ring__track" cx="${center}" cy="${center}" r="${r}" stroke-width="${stroke}"></circle>
-        ${share > 0 ? `<circle class="ring__value" cx="${center}" cy="${center}" r="${r}" stroke-width="${stroke}" stroke-dasharray="${c}" stroke-dashoffset="${(c * (1 - share)).toFixed(2)}" style="--c: ${c}"></circle>` : ''}
-      </svg>
-      <div class="ring__label"><b>${label}</b><span>${sub}</span></div>
-    </div>`;
-}
-
-function progressBar(done, total, label) {
-  const share = total ? done / total : 0;
-  return `
-    <div class="progress" role="progressbar" aria-label="${label}" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${done}">
-      <div class="progress__row"><span>${label}</span><b>${done} из ${total}</b></div>
-      <div class="progress__track"><div class="progress__fill" style="--p: ${share.toFixed(3)}"></div></div>
-    </div>`;
-}
 
 function emptyState(icon, title, text, action = '') {
   return `
@@ -1144,22 +1075,18 @@ function renderCycle() {
       .map((w) => [w.date, w]),
   );
 
-  const end = parseIso(cycle.start_date);
-  end.setDate(end.getDate() + cycle.weeks * 7 - 1);
-  let cycleRing;
-  let status;
-  if (progress.state === 'upcoming') {
-    const left = `${progress.daysLeft} ${plural(progress.daysLeft, 'день', 'дня', 'дней')}`;
-    status = `Старт через ${left}`;
-    cycleRing = ring({ value: 0, total: cycle.weeks, label: progress.daysLeft, sub: 'до старта', aria: `Цикл начнётся через ${left}` });
-  } else if (progress.state === 'finished') {
-    status = 'Цикл завершён';
-    cycleRing = ring({ value: 1, total: 1, label: cycle.weeks, sub: 'нед. готово', tone: 'ring--success', aria: `Цикл завершён: ${cycle.weeks} нед.` });
-  } else {
-    status = `Неделя ${progress.week} из ${cycle.weeks} · до ${shortDate.format(end)}`;
-    cycleRing = ring({ value: progress.week, total: cycle.weeks, label: progress.week, sub: `из ${cycle.weeks} нед.`, aria: `Неделя ${progress.week} из ${cycle.weeks}` });
-  }
-  const prs = cyclePrCount(cycle.id);
+  const status = progress.state === 'upcoming'
+    ? `Старт через ${progress.daysLeft} ${plural(progress.daysLeft, 'день', 'дня', 'дней')}`
+    : progress.state === 'finished'
+      ? 'Цикл завершён'
+      : `Неделя ${progress.week} из ${cycle.weeks}`;
+
+  const bar = Array.from({ length: cycle.weeks }, (_, i) => {
+    let cls = 'week-bar__seg';
+    if (progress.state === 'finished' || i < progress.week - 1) cls += ' is-done';
+    else if (progress.state === 'active' && i === progress.week - 1) cls += ' is-current';
+    return `<span class="${cls}"></span>`;
+  }).join('');
 
   const strip = WEEKDAYS.map((wd, i) => {
     const date = new Date(monday);
@@ -1178,16 +1105,15 @@ function renderCycle() {
 
   return `
     ${head}
-    ${renderTodayCard(days, todayIdx)}
-
     <section class="card">
-      <div class="cycle-hero">
-        ${cycleRing}
-        <div class="cycle-hero__text">
-          <div class="eyebrow">Цикл</div>
-          <div class="cycle-name">${esc(cycle.name)}</div>
-          <div class="muted small">${status}</div>
-        </div>
+      <div class="row-between">
+        <div class="cycle-name">${esc(cycle.name)}</div>
+        <div class="muted small">${status}</div>
+      </div>
+      <div class="week-bar" style="--weeks: ${cycle.weeks}">${bar}</div>
+      <div class="stats">
+        <div class="stat"><span>Тренировок по плану</span><b>${stats.done} из ${stats.planned}</b></div>
+        <div class="stat"><span>Подходов выполнено</span><b>${stats.setsPct == null ? '—' : `${stats.setsPct}%`}</b></div>
       </div>
       ${cycle.comment ? `
         <div class="comment">
@@ -1196,17 +1122,12 @@ function renderCycle() {
         </div>` : ''}
     </section>
 
-    <section class="stats stats--3" aria-label="Статистика цикла">
-      <div class="stat stat--primary"><span>Тренировки<span class="sr-only"> по плану</span></span><b>${stats.done}<small>/${stats.planned}</small></b></div>
-      <div class="stat stat--success"><span>Подходы<span class="sr-only"> выполнено</span></span><b>${stats.setsPct == null ? '—' : `${stats.setsPct}%`}</b></div>
-      <div class="stat stat--primary"><span>Рекорды</span><b>${ICONS.trophy}${prs}</b></div>
-    </section>
-
     <section class="stack">
       <div class="section-label">Эта неделя</div>
       <div class="week-strip">${strip}</div>
     </section>
 
+    ${renderTodayCard(days, todayIdx)}
     ${renderCheckinCard(cycle)}
     ${renderWeeksList(cycle)}
     ${renderBackupReminder()}`;
@@ -1345,8 +1266,8 @@ function renderCheckinCard(cycle) {
     <section class="card card--outlined">
       <div class="row-between row-between--center">
         <div>
-          <div class="eyebrow">Итоги недели · ${weekRange(cycle, week)}</div>
-          <div class="block-title">Неделя ${week}</div>
+          <div class="muted small">Итоги недели · ${weekRange(cycle, week)}</div>
+          <div class="today-title">Неделя ${week}</div>
         </div>
         ${isPhotoWeek(week) ? `<span class="badge">${ICONS.camera}Фото-неделя</span>` : ''}
       </div>
@@ -1354,7 +1275,7 @@ function renderCheckinCard(cycle) {
         ${checks.map(([label, done]) => `<span class="check ${done ? 'is-done' : ''}">${done ? ICONS.check : ''}${label}</span>`).join('')}
       </div>
       ${trend ? `<div class="muted">${trend}</div>` : ''}
-      <a class="btn btn--secondary btn--block" href="#week/${week}">${allDone ? 'Открыть неделю' : 'Внести итоги недели'}</a>
+      <a class="btn btn--block ${allDone ? 'btn--secondary' : ''}" href="#week/${week}">${allDone ? 'Открыть неделю' : 'Внести итоги недели'}</a>
     </section>`;
 }
 
@@ -1503,10 +1424,8 @@ function renderTodayCard(days, todayIdx) {
       : 'Привяжите дни плана к дням недели, чтобы видеть расписание.';
     return `
       <section class="card card--outlined">
-        <div>
-          <div class="eyebrow">Сегодня</div>
-          <div class="block-title">Отдых</div>
-        </div>
+        <div class="muted small">Сегодня</div>
+        <div class="today-title">Отдых</div>
         <div class="muted">${nextText}</div>
         <a class="btn btn--secondary btn--block" href="#start">Тренировка вне расписания</a>
       </section>`;
@@ -1523,46 +1442,34 @@ function renderTodayCard(days, todayIdx) {
     [isoDate(new Date()), day.id],
   );
 
-  // Тренировка сегодня уже сделана — спокойная карточка с отметкой.
-  if (doneToday) {
-    return `
-      <section class="card card--outlined">
-        <div class="row-between row-between--center">
-          <div class="grow">
-            <div class="eyebrow">Сегодня · День ${days.indexOf(day) + 1}</div>
-            <div class="block-title">${esc(day.name || 'Тренировка')}</div>
-          </div>
-          <span class="badge badge--success">${ICONS.check}Сделано</span>
-        </div>
-        <a class="btn btn--secondary btn--block" href="#entry/${doneToday.id}">Открыть запись</a>
-        <a class="link-btn link-btn--center" href="#start">Ещё тренировка</a>
-      </section>`;
-  }
+  const actions = doneToday
+    ? `<a class="btn btn--secondary btn--block" href="#entry/${doneToday.id}">${ICONS.check} Сделано — открыть запись</a>
+       <a class="link-btn link-btn--center" href="#start">Ещё тренировка</a>`
+    : `<button class="btn btn--block" data-action="start-day" data-day-id="${day.id}" ${items.length ? '' : 'disabled'}>Начать тренировку</button>
+       <a class="link-btn link-btn--center" href="#start">Другая тренировка</a>`;
 
-  // Главное действие экрана — сплошной оранжевый блок (Vibrant & Block-based).
   return `
-    <section class="hero" aria-label="Тренировка на сегодня">
+    <section class="card card--outlined">
       <div>
-        <div class="eyebrow">Сегодня · День ${days.indexOf(day) + 1}</div>
+        <div class="muted small">Сегодня · День ${days.indexOf(day) + 1}</div>
         <div class="today-title">${esc(day.name || 'Тренировка')}</div>
       </div>
       ${items.length ? `<ul class="today-list">${shown}${more}</ul>` : '<p class="muted">В этом дне пока нет упражнений.</p>'}
-      <button class="btn btn--ink btn--block" data-action="start-day" data-day-id="${day.id}" ${items.length ? '' : 'disabled'}>Начать тренировку</button>
-      <a class="link-btn link-btn--center" href="#start">Другая тренировка</a>
+      ${actions}
     </section>`;
 }
 
 function activeWorkoutCard(workout) {
   const stats = workoutStats(workout.id);
   return `
-    <section class="hero" aria-label="Идёт тренировка">
+    <section class="card card--outlined card--live">
       <div>
-        <div class="eyebrow">Идёт тренировка · с ${timeOf(workout.started_at)}</div>
+        <div class="muted small">Идёт тренировка · начата в ${timeOf(workout.started_at)}</div>
         <div class="today-title">${esc(workout.day_name || 'Тренировка')}</div>
       </div>
       <div class="muted">Подходов отмечено: ${stats.done} из ${stats.total}</div>
-      <a class="btn btn--ink btn--block" href="#workout/${workout.id}/${nextExerciseIndex(workout.id)}">Продолжить тренировку</a>
-      <button type="button" class="link-btn link-btn--center" data-action="cancel-workout" data-workout-id="${workout.id}">Отменить тренировку</button>
+      <a class="btn btn--block" href="#workout/${workout.id}/${nextExerciseIndex(workout.id)}">Продолжить тренировку</a>
+      <button type="button" class="link-btn link-btn--danger link-btn--center" data-action="cancel-workout" data-workout-id="${workout.id}">Отменить тренировку</button>
     </section>`;
 }
 
@@ -1910,8 +1817,6 @@ function renderWorkout() {
   const we = exercises[idx - 1];
   const sets = setsOf(we.id);
   const last = lastResult(we.exercise_id, w);
-  const best = prevBest(we.exercise_id, w);
-  const totals = workoutStats(w.id);
   const finished = !!w.finished_at;
   const planned = { sets: we.plan_sets, reps: we.plan_reps, weight: we.plan_weight };
 
@@ -1924,7 +1829,7 @@ function renderWorkout() {
 
   const rows = sets.map((s) => `
     <div class="set-grid set-row ${s.done ? 'is-done' : ''}" data-set="${s.id}">
-      <span class="set-no">${s.set_no}${isPr(s, best) ? `<span class="sr-only">, рекорд</span>${ICONS.trophy}` : ''}</span>
+      <span class="set-no">${s.set_no}</span>
       <span class="set-plan">${s.set_no <= (we.plan_sets ?? 0) ? planSetText(we) : 'доп.'}</span>
       <input data-field="set-weight" type="text" inputmode="decimal" value="${formatNum(s.weight)}" placeholder="${we.plan_weight != null ? formatNum(we.plan_weight) : '—'}" autocomplete="off" aria-label="Вес, подход ${s.set_no}">
       <input data-field="set-reps" type="text" inputmode="numeric" value="${s.reps ?? ''}" placeholder="${esc(we.plan_reps || '—')}" autocomplete="off" aria-label="Повторы, подход ${s.set_no}">
@@ -1944,7 +1849,6 @@ function renderWorkout() {
         ${finished ? '' : `<button type="button" class="pill-btn pill-btn--danger" data-action="cancel-workout" data-workout-id="${w.id}">Отменить</button>`}
       </div>
       <h1>${esc(we.name)}</h1>
-      ${progressBar(totals.done, totals.total, 'Подходы за тренировку')}
     </header>
     <nav class="ex-strip" aria-label="Упражнения тренировки">${strip}</nav>
 
@@ -2077,7 +1981,6 @@ function renderLog() {
 
   const list = workouts.map((w) => {
     const s = workoutStats(w.id);
-    const prs = workoutPrCount(w);
     const meta = [
       logDate.format(parseIso(w.date)),
       `${s.exercises} упр.`,
@@ -2091,7 +1994,6 @@ function renderLog() {
             <div class="title">${esc(w.day_name || 'Тренировка')}${w.week ? ` <span class="muted small">· неделя ${w.week}</span>` : ''}</div>
             <div class="meta">${meta}</div>
           </div>
-          ${prs ? `<span class="pr-mark">${ICONS.trophy}${prs}<span class="sr-only"> ${plural(prs, 'рекорд', 'рекорда', 'рекордов')}</span></span>` : ''}
           ${ICONS.next}
         </a>
       </li>`;
@@ -2113,11 +2015,8 @@ function renderEntry() {
   const minutes = w.finished_at ? Math.max(1, Math.round((sqlTime(w.finished_at) - sqlTime(w.started_at)) / 60000)) : null;
   const date = longDate.format(parseIso(w.date));
 
-  let prTotal = 0;
   const blocks = exercises.map((we, i) => {
     const sets = setsOf(we.id);
-    const best = prevBest(we.exercise_id, w);
-    if (sets.some((s) => isPr(s, best))) prTotal++;
     const planned = { sets: we.plan_sets, reps: we.plan_reps, weight: we.plan_weight };
     return `
       <section class="card entry-ex">
@@ -2129,8 +2028,8 @@ function renderEntry() {
           ${sets.map((s) => `
             <li class="${s.done ? '' : 'is-missed'}">
               <span class="set-no">${s.set_no}</span>
-              <span>${s.done ? setText(s) : 'не выполнен'}${isPr(s, best) ? ` <span class="pr-mark">${ICONS.trophy}рекорд</span>` : ''}</span>
-              ${s.done ? `${ICONS.check}<span class="sr-only">выполнен</span>` : ''}
+              <span>${s.done ? setText(s) : 'не выполнен'}</span>
+              ${s.done ? ICONS.check : ''}
             </li>`).join('')}
         </ol>
         ${we.note ? `<p class="entry-note">${esc(we.note)}</p>` : ''}
@@ -2146,12 +2045,11 @@ function renderEntry() {
       </div>
     </header>
     ${w.finished_at ? '' : activeWorkoutCard(w)}
-    <section class="stats stats--3" aria-label="Итоги тренировки">
-      <div class="stat"><span>Время</span><b>${minutes ? `${minutes}<small> мин</small>` : '—'}</b></div>
-      <div class="stat stat--success"><span>Подходы</span><b>${stats.done}<small>/${stats.total}</small></b></div>
-      <div class="stat stat--primary"><span>Тоннаж</span><b>${stats.tonnage ? formatTonnage(stats.tonnage) : '—'}</b></div>
+    <section class="stats stats--3">
+      <div class="stat"><span>Время</span><b>${minutes ? `${minutes} мин` : '—'}</b></div>
+      <div class="stat"><span>Подходы</span><b>${stats.done}/${stats.total}</b></div>
+      <div class="stat"><span>Тоннаж</span><b>${stats.tonnage ? formatTonnage(stats.tonnage) : '—'}</b></div>
     </section>
-    ${prTotal ? `<div class="badge badge--pr badge--block">${ICONS.trophy}Новые рекорды: ${prTotal}</div>` : ''}
     ${blocks}
     <section class="card">
       <label class="field">Заметка к тренировке
@@ -2480,7 +2378,7 @@ view.addEventListener('click', (e) => {
     case 'toggle-set': {
       const setId = closestId(btn, 'set');
       const s = one(`
-        SELECT ws.*, we.plan_reps, we.plan_weight, we.exercise_id FROM workout_sets ws
+        SELECT ws.*, we.plan_reps, we.plan_weight FROM workout_sets ws
         JOIN workout_exercises we ON we.id = ws.workout_exercise_id WHERE ws.id = ?`, [setId]);
       if (s.done) {
         run('UPDATE workout_sets SET done = 0 WHERE id = ?', [setId]);
@@ -2496,23 +2394,12 @@ view.addEventListener('click', (e) => {
         toast('Сколько повторов?');
         break;
       }
-      const weight = s.weight ?? s.plan_weight;
-      const workout = one('SELECT * FROM workouts WHERE id = ?', [ui.workoutId]);
-      // Рекорд: тяжелее всех прошлых тренировок и уже отмеченных подходов этой.
-      const best = prevBest(s.exercise_id, workout);
-      const sessionBest = one(
-        'SELECT MAX(weight) AS w FROM workout_sets WHERE workout_exercise_id = ? AND done = 1 AND id <> ?',
-        [s.workout_exercise_id, setId],
-      ).w;
-      run('UPDATE workout_sets SET weight = ?, reps = ?, done = 1 WHERE id = ?', [weight, reps, setId]);
+      run('UPDATE workout_sets SET weight = ?, reps = ?, done = 1 WHERE id = ?', [s.weight ?? s.plan_weight, reps, setId]);
+      const workout = one('SELECT finished_at FROM workouts WHERE id = ?', [ui.workoutId]);
       render();
       if (!workout.finished_at) {
         const seconds = restFor(currentWorkoutExercise());
         if (seconds > 0) startRest(seconds); // «Без отдыха» — таймер не запускается
-      }
-      if (weight != null && best != null && weight > best && (sessionBest == null || weight > sessionBest)) {
-        toast(`Новый рекорд: ${formatNum(weight)} кг`, 'pr');
-        navigator.vibrate?.(60);
       }
       break;
     }
