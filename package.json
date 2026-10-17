@@ -1,0 +1,14 @@
+{
+  "name": "workout-tracker",
+  "private": true,
+  "description": "Трекер тренировок: PWA (workout-tracker/) и серверные функции уведомлений (api/)",
+  "scripts": {
+    "test": "node --test tests/push-api.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "web-push": "3.6.7"
+  }
+}

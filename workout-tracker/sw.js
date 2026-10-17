@@ -38,6 +38,8 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
+  // Серверные функции (уведомления) — всегда из сети, без кэша.
+  if (url.origin === self.location.origin && url.pathname.startsWith('/api/')) return;
 
   if (url.href.startsWith(SQLJS)) {
     event.respondWith(cacheFirst(request));
@@ -79,3 +81,41 @@ async function staleWhileRevalidate(event, request) {
   if (request.mode === 'navigate') return (await cache.match('./')) ?? Response.error();
   return Response.error();
 }
+
+/* ---------- Уведомление о конце отдыха ----------
+   Push присылает сервер (api/rest-fire). На iPhone каждый push обязан показать
+   уведомление, иначе iOS отзовёт подписку, — поэтому показываем всегда. */
+
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = { body: event.data ? event.data.text() : '' };
+  }
+  event.waitUntil(self.registration.showNotification(data.title || 'Отдых окончен', {
+    body: data.body || 'Пора делать следующий подход',
+    tag: data.tag || 'rest',
+    renotify: true,
+    icon: 'icons/icon-192.png',
+    badge: 'icons/icon-192.png',
+    data: { url: data.url || './' },
+  }));
+});
+
+// Нажатие на уведомление открывает приложение на нужной тренировке.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = new URL(event.notification.data?.url || './', self.registration.scope).href;
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windows) {
+      if ('focus' in client) {
+        await client.focus();
+        if ('navigate' in client) await client.navigate(target).catch(() => {});
+        return;
+      }
+    }
+    await self.clients.openWindow(target);
+  })());
+});

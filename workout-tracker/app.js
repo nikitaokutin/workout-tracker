@@ -1212,12 +1212,58 @@ function renderSettings() {
       </div>
     </section>
 
+    <section class="card" data-role="push-card" aria-live="polite">${renderPushCard()}</section>
+
     <section class="card">
       <div class="card-title">Хранилище</div>
       <div class="kv"><span>Занято</span><b data-role="storage-used">…</b></div>
       <div class="kv"><span>Защита от очистки</span><b data-role="storage-persist">…</b></div>
       <div class="kv"><span>Версия базы</span><b>${userVersion()}</b></div>
     </section>`;
+}
+
+// Карточка «Уведомления об отдыхе»: состояние зависит от телефона, разрешения и сервера.
+function renderPushCard() {
+  const title = '<div class="card-title">Уведомления об отдыхе</div>';
+  const lead = (text) => `<p class="muted small lead">${text}</p>`;
+
+  if (!pushSupported()) {
+    return title + lead(isIos() && !isStandalone()
+      ? 'Работают, когда приложение установлено на экран «Домой» (iOS 16.4 и новее). Откройте его с иконки и включите здесь.'
+      : 'Этот браузер не поддерживает уведомления.');
+  }
+  if (isIos() && !isStandalone()) {
+    return title + lead('Работают только в приложении с экрана «Домой». Откройте его с иконки и включите здесь.');
+  }
+  const config = pushState.config;
+  if (!config) return title + lead('Проверяю сервер уведомлений…');
+  if (!config.ready) {
+    return title + lead(config.unavailable
+      ? 'Сервер уведомлений недоступен. Проверьте интернет или откройте приложение с сайта.'
+      : `Сервер уведомлений ещё не настроен. Не хватает: ${config.missing.map(esc).join(', ')}.`);
+  }
+  if (Notification.permission === 'denied') {
+    return title + lead('Уведомления запрещены. Разрешите их: Настройки iPhone → Уведомления → Тренировки.');
+  }
+  if (pushSubscription()) {
+    return `
+      ${title}
+      <p class="lead">${ICONS.check} Включены. Когда отдых закончится, придёт уведомление — даже на заблокированный экран.</p>
+      <div class="form-actions">
+        <button type="button" class="btn btn--secondary" data-action="push-test">Проверить</button>
+        <button type="button" class="link-btn link-btn--danger" data-action="push-disable">Выключить</button>
+      </div>`;
+  }
+  return `
+    ${title}
+    ${lead('Уведомление о конце отдыха придёт, даже если экран заблокирован или открыто другое приложение.')}
+    <button type="button" class="btn btn--block" data-action="push-enable">Включить уведомления</button>`;
+}
+
+async function fillPushInfo() {
+  await pushConfig(true);
+  const card = view.querySelector('[data-role="push-card"]');
+  if (card) card.innerHTML = renderPushCard();
 }
 
 // Размер хранилища узнаётся асинхронно — дописываем после отрисовки.
@@ -1878,7 +1924,8 @@ function renderWorkout() {
 
 /* ---------- Таймер отдыха ---------- */
 
-const rest = { endsAt: 0, timer: null };
+// pushId — id отложенного уведомления на сервере, pushToken — чтобы не перепутать ответы.
+const rest = { endsAt: 0, timer: null, pushId: null, pushToken: null };
 let audioCtx = null;
 
 const restDefault = () => Number(getSetting('rest_seconds', REST_DEFAULT));
@@ -1920,13 +1967,17 @@ function startRest(seconds = restFor(currentWorkoutExercise())) {
   clearInterval(rest.timer);
   rest.timer = setInterval(tickRest, 250);
   refreshRestCard();
+  scheduleRestPush(seconds);
 }
 
-function stopRest() {
+// cancelPush = false, когда отдых закончился сам: уведомление как раз приходит, отменять нельзя.
+function stopRest(cancelPush = true) {
   rest.endsAt = 0;
   clearInterval(rest.timer);
   rest.timer = null;
   refreshRestCard();
+  if (cancelPush) cancelRestPush();
+  else rest.pushId = rest.pushToken = null;
 }
 
 function tickRest() {
@@ -1936,10 +1987,117 @@ function tickRest() {
     if (el) el.textContent = formatClock(left);
     return;
   }
-  stopRest();
+  stopRest(false);
   beep();
   navigator.vibrate?.([200, 100, 200]);
   toast('Отдых окончен');
+}
+
+/* ---------- Уведомление о конце отдыха (Web Push через сервер) ----------
+   iPhone «замораживает» приложение в фоне, поэтому таймер на телефоне не может
+   разбудить экран. Вместо этого просим сервер (api/rest-schedule) прислать
+   push в момент конца отдыха; «+30 с» переносит его, «Пропустить» — отменяет. */
+
+const PUSH_API = '/api';
+const pushState = { config: null };
+
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const isIos = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+function pushSubscription() {
+  const raw = getSetting('push_subscription', null);
+  if (!raw || !pushSupported() || Notification.permission !== 'granted') return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function pushConfig(force = false) {
+  if (!pushState.config || force) {
+    try {
+      const res = await fetch(`${PUSH_API}/push-config`, { cache: 'no-store' });
+      pushState.config = res.ok ? await res.json() : { ready: false, unavailable: true };
+    } catch {
+      pushState.config = { ready: false, unavailable: true };
+    }
+  }
+  return pushState.config;
+}
+
+async function pushPost(path, body) {
+  const res = await fetch(`${PUSH_API}/${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    keepalive: true, // чтобы отмена ушла, даже если приложение сейчас закроют
+  });
+  if (!res.ok) throw new Error(`${path}: ${res.status}`);
+  return res.json();
+}
+
+function base64UrlToBytes(value) {
+  const base64 = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (value.length % 4)) % 4);
+  return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+}
+
+// Включение — строго из нажатия: iOS спрашивает разрешение только в ответ на касание.
+async function enablePush() {
+  const config = pushState.config;
+  if (!config?.ready) throw new Error('Сервер уведомлений ещё не настроен');
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') throw new Error('Уведомления запрещены — разрешите их в настройках iPhone');
+  const registration = await navigator.serviceWorker.ready;
+  const subscription = await registration.pushManager.getSubscription()
+    ?? await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlToBytes(config.publicKey) });
+  setSetting('push_subscription', JSON.stringify(subscription.toJSON()));
+}
+
+async function disablePush() {
+  cancelRestPush();
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    await (await registration.pushManager.getSubscription())?.unsubscribe();
+  } finally {
+    run("DELETE FROM settings WHERE key = 'push_subscription'");
+  }
+}
+
+function scheduleRestPush(seconds) {
+  const subscription = pushSubscription();
+  if (!subscription || seconds <= 0) return;
+  const we = currentWorkoutExercise();
+  const next = we && one('SELECT set_no FROM workout_sets WHERE workout_exercise_id = ? AND done = 0 ORDER BY set_no LIMIT 1', [we.id]);
+  const body = !we
+    ? 'Пора делать следующий подход'
+    : next ? `${we.name} · подход ${next.set_no}` : `${we.name} готово — следующее упражнение`;
+  const replace = rest.pushId;
+  const token = {};
+  rest.pushId = null;
+  rest.pushToken = token;
+  pushPost('rest-schedule', {
+    subscription,
+    delay: seconds,
+    title: 'Отдых окончен',
+    body,
+    url: `./#workout/${ui.workoutId}/${ui.exIndex}`,
+    replace,
+  })
+    .then(({ messageId }) => {
+      // Пока ждали ответ, отдых могли пропустить или перезапустить — тогда это напоминание лишнее.
+      if (rest.pushToken === token && restLeft() > 0) rest.pushId = messageId;
+      else cancelRestPush(messageId);
+    })
+    .catch((err) => console.warn('Уведомление об отдыхе не запланировано', err));
+}
+
+function cancelRestPush(id = rest.pushId) {
+  if (id === rest.pushId) {
+    rest.pushId = null;
+    rest.pushToken = null;
+  }
+  if (id) pushPost('rest-cancel', { messageId: id }).catch(() => {});
 }
 
 // Звук можно включить только после касания — поэтому «разблокируем» его на ✓.
@@ -2089,7 +2247,10 @@ function render() {
   view.innerHTML = SCREENS[ui.screen]();
   view.querySelectorAll('textarea').forEach(autoGrow);
   hydratePhotos(view);
-  if (ui.screen === 'settings') fillStorageInfo();
+  if (ui.screen === 'settings') {
+    fillStorageInfo();
+    fillPushInfo();
+  }
   if (ui.focus) {
     view.querySelector(ui.focus)?.focus();
     ui.focus = null;
@@ -2427,6 +2588,7 @@ view.addEventListener('click', (e) => {
     case 'rest-add':
       rest.endsAt += 30 * 1000;
       tickRest();
+      if (restLeft() > 0) scheduleRestPush(restLeft()); // переносим уведомление
       break;
     case 'rest-exercise': {
       // −/+15 на тренировке меняют отдых упражнения прямо в плане (триггер обновит тренировки).
@@ -2444,6 +2606,34 @@ view.addEventListener('click', (e) => {
       else refreshRestCard();
       break;
     }
+
+    /* ---- уведомления об отдыхе ---- */
+    case 'push-enable':
+      // enablePush() сразу вызывает запрос разрешения — внутри этого же нажатия.
+      enablePush()
+        .then(() => toast('Уведомления включены'))
+        .catch((err) => {
+          console.warn(err);
+          toast(err.message || 'Не удалось включить уведомления');
+        })
+        .finally(fillPushInfo);
+      break;
+    case 'push-test': {
+      const subscription = pushSubscription();
+      if (!subscription) break;
+      btn.disabled = true;
+      pushPost('rest-schedule', { subscription, delay: 5, title: 'Проверка', body: 'Уведомления об отдыхе работают', url: './#settings' })
+        .then(() => toast('Придёт через 5 секунд — можно заблокировать экран'))
+        .catch(() => toast('Не удалось отправить проверку'))
+        .finally(() => { btn.disabled = false; });
+      break;
+    }
+    case 'push-disable':
+      disablePush()
+        .then(() => toast('Уведомления выключены'))
+        .catch(() => toast('Не удалось выключить уведомления'))
+        .finally(fillPushInfo);
+      break;
 
     /* ---- резервная копия ---- */
     case 'backup-make':

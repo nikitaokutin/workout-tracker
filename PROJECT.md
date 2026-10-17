@@ -33,13 +33,41 @@ workout-tracker/          ← это и есть сайт (публикуетс�
   style.css
   app.js                  // база, схема и миграции, все экраны
   manifest.webmanifest    // название и иконка на экране «Домой»
-  sw.js                   // service worker: офлайн-режим (кэш приложения и sql.js)
+  sw.js                   // service worker: офлайн-режим + показ push-уведомлений
   icons/                  // генерируются: node tools/make-icons.js
+api/                      // серверные функции Vercel: уведомления о конце отдыха
+  _push.mjs               //   общий код: QStash, проверка подписи, Web Push
+  push-config.mjs         //   GET  — публичный ключ, готов ли сервер
+  rest-schedule.mjs       //   POST — запланировать уведомление через N секунд
+  rest-cancel.mjs         //   POST — отменить («Пропустить», конец тренировки)
+  rest-fire.mjs           //   POST — вызывает QStash: проверка подписи и отправка push
+tests/push-api.test.mjs   // npm test — тесты серверных функций без сети
 tools/make-icons.js       // рисует PNG-иконки без внешних библиотек
-serve.js                  // локальный сервер для разработки
+tools/make-vapid-keys.js  // создаёт ключи Web Push в .env.local (не в git)
+serve.js                  // локальный сервер для разработки (без api/)
 vercel.json               // настройки публикации на Vercel
 design/                   // исходники макета
 ```
+
+## Уведомления о конце отдыха
+
+iPhone «замораживает» веб-приложение в фоне, поэтому уведомление присылает сервер:
+отметили подход → приложение просит `/api/rest-schedule` напомнить через время отдыха →
+функция ставит отложенное сообщение в **Upstash QStash** → в момент конца отдыха QStash
+вызывает `/api/rest-fire` (подпись проверяется) → Web Push на телефон. «+30 с» переносит
+напоминание, «Пропустить», завершение и отмена тренировки — отменяют. Подписка хранится
+в `settings.push_subscription`; на сервере ничего не хранится.
+
+Настройка (один раз):
+1. Vercel → проект → Settings → Environment Variables: `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`
+   из `.env.local` (создаётся `node tools/make-vapid-keys.js`; приватный ключ — секрет).
+2. Upstash QStash: подключить через Vercel Marketplace (Upstash → QStash) или скопировать
+   из console.upstash.com/qstash `QSTASH_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY`,
+   `QSTASH_NEXT_SIGNING_KEY` в те же переменные Vercel. Затем Redeploy.
+3. iPhone: приложение с экрана «Домой» → Настройки → «Включить уведомления» → «Проверить».
+
+Ограничения: iOS 16.4+, только приложение с экрана «Домой»; нужен интернет в момент старта
+отдыха; бесплатный QStash — 1000 сообщений в день (хватает с запасом).
 
 ## Экраны (по макету, iPhone 390×844, тёмная тема)
 
