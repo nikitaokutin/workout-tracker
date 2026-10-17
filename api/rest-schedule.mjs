@@ -2,12 +2,12 @@
 // Тело: { subscription, delay, title, body, url, replace? }
 // replace — id прошлого напоминания (например, после «+30 с»): его отменяем.
 import {
-  cleanText, json, MAX_DELAY, missingEnv, originOf, PUSH_ENV, QSTASH_ENV,
+  cleanText, json, MAX_DELAY, missingEnv, originOf, QSTASH_ENV,
   qstashCancel, qstashPublish, validSubscription,
 } from './_push.mjs';
 
 export async function POST(request) {
-  const missing = missingEnv([...PUSH_ENV, ...QSTASH_ENV]);
+  const missing = missingEnv(QSTASH_ENV);
   if (missing.length) return json({ error: 'not-configured', missing }, 503);
 
   let input;

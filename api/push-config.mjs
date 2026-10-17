@@ -1,11 +1,11 @@
 // GET /api/push-config — публичный ключ для подписки и готов ли сервер.
-import { json, missingEnv, PUSH_ENV, QSTASH_ENV } from './_push.mjs';
+import { json, missingEnv, QSTASH_ENV, vapidKeys } from './_push.mjs';
 
 export function GET() {
-  const missing = missingEnv([...PUSH_ENV, ...QSTASH_ENV]);
+  const missing = missingEnv(QSTASH_ENV);
   return json({
     ready: missing.length === 0,
-    publicKey: process.env.VAPID_PUBLIC_KEY ?? null,
+    publicKey: vapidKeys()?.publicKey ?? null,
     missing, // только имена переменных, без значений
   });
 }

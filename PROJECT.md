@@ -59,12 +59,16 @@ iPhone «замораживает» веб-приложение в фоне, п�
 в `settings.push_subscription`; на сервере ничего не хранится.
 
 Настройка (один раз):
-1. Vercel → проект → Settings → Environment Variables: `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`
-   из `.env.local` (создаётся `node tools/make-vapid-keys.js`; приватный ключ — секрет).
-2. Upstash QStash: подключить через Vercel Marketplace (Upstash → QStash) или скопировать
-   из console.upstash.com/qstash `QSTASH_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY`,
-   `QSTASH_NEXT_SIGNING_KEY` в те же переменные Vercel. Затем Redeploy.
+1. Upstash QStash: подключить к проекту через Vercel Marketplace (Upstash → QStash) — он сам
+   добавит `QSTASH_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY`
+   (или скопировать их из console.upstash.com/qstash в Settings → Environment Variables).
+   Затем новый деплой (любой push или Redeploy).
+2. Ключи Web Push (VAPID) вручную не нужны: сервер выводит их из `QSTASH_TOKEN` (HKDF).
+   Можно задать свои `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` (`node tools/make-vapid-keys.js`).
+   Если токен QStash сменить, ключи сменятся — приложение сбросит подписку и попросит
+   включить уведомления заново.
 3. iPhone: приложение с экрана «Домой» → Настройки → «Включить уведомления» → «Проверить».
+Проверка сервера: `GET /api/push-config` → `ready: true`.
 
 Ограничения: iOS 16.4+, только приложение с экрана «Домой»; нужен интернет в момент старта
 отдыха; бесплатный QStash — 1000 сообщений в день (хватает с запасом).

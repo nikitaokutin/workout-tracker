@@ -1,9 +1,9 @@
 // POST /api/rest-fire — вызывает только QStash в момент конца отдыха.
 // Проверяем подпись QStash и отправляем Web Push на телефон.
-import { json, missingEnv, originOf, PUSH_ENV, QSTASH_ENV, sendPush, validSubscription, verifyQstashSignature } from './_push.mjs';
+import { json, missingEnv, originOf, QSTASH_ENV, sendPush, validSubscription, verifyQstashSignature } from './_push.mjs';
 
 export async function POST(request) {
-  if (missingEnv([...PUSH_ENV, ...QSTASH_ENV]).length) return json({ error: 'not-configured' }, 503);
+  if (missingEnv(QSTASH_ENV).length) return json({ error: 'not-configured' }, 503);
 
   const raw = await request.text();
   const origin = originOf(request);

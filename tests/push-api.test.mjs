@@ -112,9 +112,28 @@ test('rest-schedule: отклоняет плохие данные и чужие 
   assert.equal(qstashCalls.length, 0);
 });
 
-test('rest-schedule: без настройки сервера — 503', async () => {
-  delete process.env.VAPID_PRIVATE_KEY;
+test('rest-schedule: без QStash — 503', async () => {
+  delete process.env.QSTASH_TOKEN;
   assert.equal((await schedule(post(`${ORIGIN}/api/rest-schedule`, { subscription, delay: 60 }))).status, 503);
+});
+
+test('без VAPID_* ключи выводятся из QSTASH_TOKEN: стабильно и пригодны для отправки', async () => {
+  delete process.env.VAPID_PUBLIC_KEY;
+  delete process.env.VAPID_PRIVATE_KEY;
+  const first = await config().json();
+  const second = await config().json();
+  assert.equal(first.ready, true);
+  assert.equal(Buffer.from(first.publicKey, 'base64url').length, 65);
+  assert.equal(first.publicKey, second.publicKey);
+
+  const raw = JSON.stringify({ subscription, title: 't', body: 'b' });
+  const res = await fire(post(FIRE_URL, raw, { 'Upstash-Signature': sign(raw, 'sig_current') }));
+  assert.equal(res.status, 200);
+  const k = pushes[0].details.headers.Authorization.match(/k=([\w-]+)/)[1];
+  assert.equal(k, first.publicKey);
+
+  process.env.QSTASH_TOKEN = 'another-token';
+  assert.notEqual((await config().json()).publicKey, first.publicKey);
 });
 
 test('rest-cancel: удаляет сообщение в QStash', async () => {

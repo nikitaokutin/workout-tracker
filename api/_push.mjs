@@ -6,9 +6,11 @@
 // вызывает /api/rest-fire → та отправляет Web Push на телефон.
 //
 // Переменные окружения (Vercel → Settings → Environment Variables):
-//   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY — ключи Web Push (генерирует tools/make-vapid-keys.js)
 //   QSTASH_TOKEN, QSTASH_CURRENT_SIGNING_KEY, QSTASH_NEXT_SIGNING_KEY — из Upstash QStash
+//     (их добавляет интеграция Upstash в Vercel Marketplace)
 //   QSTASH_URL — необязательно, по умолчанию https://qstash.upstash.io
+//   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY — необязательно (tools/make-vapid-keys.js);
+//     без них ключи Web Push выводятся из QSTASH_TOKEN, см. vapidKeys()
 
 import crypto from 'node:crypto';
 import webpush from 'web-push';
@@ -33,8 +35,37 @@ export function missingEnv(names) {
   return names.filter((name) => !process.env[name]);
 }
 
-export const PUSH_ENV = ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY'];
 export const QSTASH_ENV = ['QSTASH_TOKEN', 'QSTASH_CURRENT_SIGNING_KEY', 'QSTASH_NEXT_SIGNING_KEY'];
+
+/* ---------- Ключи Web Push (VAPID) ----------
+   Если VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY не заданы, пара выводится из секрета QSTASH_TOKEN
+   (HKDF-SHA256 → закрытый ключ P-256). Так не нужно вручную переносить ещё один секрет.
+   Если QSTASH_TOKEN сменить, ключи тоже сменятся — приложение заметит это и попросит
+   включить уведомления заново. */
+
+let derived = null;
+
+export function vapidKeys() {
+  if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
+    return { publicKey: process.env.VAPID_PUBLIC_KEY, privateKey: process.env.VAPID_PRIVATE_KEY };
+  }
+  const token = process.env.QSTASH_TOKEN;
+  if (!token) return null;
+  if (derived?.token !== token) {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const secret = Buffer.from(crypto.hkdfSync('sha256', token, 'workout-tracker', `vapid-p256-${attempt}`, 32));
+      try {
+        const ecdh = crypto.createECDH('prime256v1');
+        ecdh.setPrivateKey(secret); // бросает, если число вне допустимого диапазона кривой
+        derived = { token, publicKey: ecdh.getPublicKey().toString('base64url'), privateKey: secret.toString('base64url') };
+        break;
+      } catch {
+        // вероятность ~2^-32 — пробуем следующее значение
+      }
+    }
+  }
+  return derived;
+}
 
 // Адрес сайта, на который пришёл запрос (нужен, чтобы QStash знал, куда вернуться).
 export function originOf(request) {
@@ -127,10 +158,7 @@ export function verifyQstashSignature(token, rawBody, expectedUrl) {
 /* ---------- Web Push ---------- */
 
 export async function sendPush(subscription, message, origin) {
-  webpush.setVapidDetails(
-    process.env.VAPID_SUBJECT || origin,
-    process.env.VAPID_PUBLIC_KEY,
-    process.env.VAPID_PRIVATE_KEY,
-  );
+  const { publicKey, privateKey } = vapidKeys();
+  webpush.setVapidDetails(process.env.VAPID_SUBJECT || origin, publicKey, privateKey);
   return webpush.sendNotification(subscription, JSON.stringify(message), { TTL: 120, urgency: 'high' });
 }

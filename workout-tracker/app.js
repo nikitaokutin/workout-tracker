@@ -1261,7 +1261,19 @@ function renderPushCard() {
 }
 
 async function fillPushInfo() {
-  await pushConfig(true);
+  const config = await pushConfig(true);
+  // Ключ сервера сменился — старая подписка больше не работает: сбрасываем, карточка предложит включить заново.
+  if (config.ready && config.publicKey && getSetting('push_subscription', null) && pushSupported()) {
+    try {
+      const subscription = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+      if (!subscriptionMatches(subscription, config.publicKey)) {
+        await subscription?.unsubscribe();
+        run("DELETE FROM settings WHERE key = 'push_subscription'");
+      }
+    } catch (err) {
+      console.warn(err);
+    }
+  }
   const card = view.querySelector('[data-role="push-card"]');
   if (card) card.innerHTML = renderPushCard();
 }
@@ -2042,6 +2054,14 @@ function base64UrlToBytes(value) {
   return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
 }
 
+const bytesToBase64Url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+// Подписка сделана под текущий ключ сервера? (ключ меняется вместе с QSTASH_TOKEN)
+const subscriptionMatches = (subscription, publicKey) => {
+  const key = subscription?.options?.applicationServerKey;
+  return !!key && bytesToBase64Url(new Uint8Array(key)) === publicKey;
+};
+
 // Включение — строго из нажатия: iOS спрашивает разрешение только в ответ на касание.
 async function enablePush() {
   const config = pushState.config;
@@ -2049,8 +2069,12 @@ async function enablePush() {
   const permission = await Notification.requestPermission();
   if (permission !== 'granted') throw new Error('Уведомления запрещены — разрешите их в настройках iPhone');
   const registration = await navigator.serviceWorker.ready;
-  const subscription = await registration.pushManager.getSubscription()
-    ?? await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlToBytes(config.publicKey) });
+  let subscription = await registration.pushManager.getSubscription();
+  if (subscription && !subscriptionMatches(subscription, config.publicKey)) {
+    await subscription.unsubscribe();
+    subscription = null;
+  }
+  subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlToBytes(config.publicKey) });
   setSetting('push_subscription', JSON.stringify(subscription.toJSON()));
 }
 
