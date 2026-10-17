@@ -2,7 +2,7 @@
 // Свои файлы и шрифты — «из кэша, а в фоне обновить» (новая версия видна со следующего запуска).
 // sql.js — по точной версии, поэтому берётся из кэша без проверок.
 
-const CACHE = 'wt-v1';
+const CACHE = 'wt-v2'; // v2 — новый дизайн (UI/UX Pro Max): шрифты и иконки
 const SQLJS = 'https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/';
 const PRECACHE = [
   './',
