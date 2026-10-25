@@ -23,16 +23,18 @@ const REST_MAX = 600;
 const REST_OPTIONS = [0, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180, 210, 240, 270, 300, 360, 420, 480, 540, 600];
 
 // Еженедельные замеры тела, см: [колонка в checkins, подпись].
-// Порядок = порядок полей на экране (сетка в 2 колонки).
+// Порядок = порядок полей на экране (сетка в 2 колонки: правая и левая рука — в одном ряду).
+// Колонки waist, arm, forearm остались в базе от прошлых версий, но больше не показываются.
 const MEASUREMENTS = [
   ['chest', 'Грудь'],
-  ['waist_upper', 'Талия (выше)'],
-  ['waist', 'Талия'],
-  ['waist_lower', 'Талия (ниже)'],
   ['hips', 'Ягодицы'],
+  ['waist_upper', 'Талия (выше)'],
+  ['waist_lower', 'Талия (ниже)'],
+  ['arm_right', 'Бицепс (прав.)'],
+  ['arm_left', 'Бицепс (лев.)'],
+  ['forearm_right', 'Предплечье (прав.)'],
+  ['forearm_left', 'Предплечье (лев.)'],
   ['thigh', 'Бедро'],
-  ['arm', 'Бицепс'],
-  ['forearm', 'Предплечье'],
 ];
 const CHECKIN_COLUMNS = new Set(['body_weight', 'results', ...MEASUREMENTS.map(([col]) => col)]);
 const POSES = [['front', 'Спереди'], ['side', 'Сбоку'], ['back', 'Сзади']];
@@ -266,6 +268,20 @@ const MIGRATIONS = [
         SET plan_sets = NEW.sets, plan_reps = NEW.reps, plan_weight = NEW.weight, plan_rest = NEW.rest_seconds
         WHERE day_exercise_id = NEW.id;
       END;
+    `);
+  },
+
+  // 8 — бицепс и предплечье отдельно для правой и левой руки; обычная «Талия» больше не нужна.
+  // Прежнее одно значение (без стороны) переносим в обе руки, чтобы не потерять историю;
+  // старые колонки arm, forearm, waist не удаляем.
+  (database) => {
+    database.exec(`
+      ALTER TABLE checkins ADD COLUMN arm_right REAL;
+      ALTER TABLE checkins ADD COLUMN arm_left REAL;
+      ALTER TABLE checkins ADD COLUMN forearm_right REAL;
+      ALTER TABLE checkins ADD COLUMN forearm_left REAL;
+      UPDATE checkins SET arm_right = arm, arm_left = arm WHERE arm IS NOT NULL;
+      UPDATE checkins SET forearm_right = forearm, forearm_left = forearm WHERE forearm IS NOT NULL;
     `);
   },
 ];
@@ -1350,7 +1366,7 @@ function renderWeeksList(cycle) {
     const photos = photoCounts.get(week) || 0;
     const parts = [];
     if (c?.body_weight != null) parts.push(`${formatNum(c.body_weight)} кг`);
-    if (c?.waist != null) parts.push(`талия ${formatNum(c.waist)}`);
+    if (c?.waist_lower != null) parts.push(`талия ниже ${formatNum(c.waist_lower)}`);
     if (photos) parts.push(`${photos} фото`);
     const summary = parts.length ? parts.join(' · ') : week > current ? 'впереди' : 'нет данных';
     const camera = isPhotoWeek(week) ? `<span class="camera" role="img" aria-label="Фото-неделя">${ICONS.camera}</span>` : '';
