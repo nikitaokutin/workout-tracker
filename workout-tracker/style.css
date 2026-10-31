@@ -572,7 +572,7 @@ a.list-item { color: inherit; }
 .btn:disabled { opacity: .4; cursor: default; }
 .btn svg { width: 16px; height: 16px; }
 .link-btn { display: inline-flex; align-items: center; justify-content: center; }
-.link-btn--center { align-self: center; }
+.link-btn--center { align-self: center; margin-left: auto; margin-right: auto; }
 .card--live { border-color: var(--accent); }
 .h1--sm { font-size: 22px !important; overflow-wrap: anywhere; }
 

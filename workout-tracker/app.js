@@ -668,6 +668,26 @@ function deleteWorkout(workoutId) {
   });
 }
 
+// Цикл удаляется целиком, как будто его не было: план, тренировки, итоги недель и фото.
+// Каталог упражнений (и свои упражнения) остаётся.
+async function deleteCycle(cycleId) {
+  const blobKeys = all('SELECT blob_key FROM photos WHERE cycle_id = ?', [cycleId]).map((p) => p.blob_key);
+  tx(() => {
+    db.run(`DELETE FROM workout_sets WHERE workout_exercise_id IN
+            (SELECT we.id FROM workout_exercises we JOIN workouts w ON w.id = we.workout_id WHERE w.cycle_id = ?)`, [cycleId]);
+    db.run('DELETE FROM workout_exercises WHERE workout_id IN (SELECT id FROM workouts WHERE cycle_id = ?)', [cycleId]);
+    db.run('DELETE FROM workouts WHERE cycle_id = ?', [cycleId]);
+    db.run('DELETE FROM day_exercises WHERE day_id IN (SELECT id FROM days WHERE cycle_id = ?)', [cycleId]);
+    db.run('DELETE FROM days WHERE cycle_id = ?', [cycleId]);
+    db.run('DELETE FROM checkins WHERE cycle_id = ?', [cycleId]);
+    db.run('DELETE FROM photos WHERE cycle_id = ?', [cycleId]);
+    db.run('DELETE FROM settings WHERE key = ?', [`summary_seen_${cycleId}`]);
+    db.run('DELETE FROM cycles WHERE id = ?', [cycleId]);
+  });
+  await flush(); // сначала база без ссылок на фото, потом сами фото
+  for (const key of blobKeys) await removePhotoBlob(key);
+}
+
 // Сколько тренировок стояло в расписании с начала цикла по сегодня и сколько сделано.
 function cycleStats(cycle, days) {
   const done = one('SELECT COUNT(*) AS n FROM workouts WHERE cycle_id = ? AND finished_at IS NOT NULL', [cycle.id]).n;
@@ -2068,6 +2088,8 @@ function renderPlan() {
     ${days.length ? days.map((d, i) => renderDay(d, i, days.length)).join('') : '<p class="muted">Добавьте первый тренировочный день.</p>'}
     <button class="btn btn--ghost btn--block" data-action="add-day">+ Добавить день</button>
 
+    <button type="button" class="link-btn link-btn--danger link-btn--center" data-action="delete-cycle">Удалить цикл</button>
+
     <datalist id="exercise-names">${names}</datalist>`;
 }
 
@@ -2968,6 +2990,38 @@ view.addEventListener('click', (e) => {
       ui.openDays.delete(dayId);
       render();
       toast('День удалён');
+      break;
+    }
+    case 'delete-cycle': {
+      const cycle = activeCycle();
+      const n = one(`
+        SELECT
+          (SELECT COUNT(*) FROM workouts WHERE cycle_id = ?) AS workouts,
+          (SELECT COUNT(*) FROM checkins WHERE cycle_id = ?) AS weeks,
+          (SELECT COUNT(*) FROM photos WHERE cycle_id = ?) AS photos,
+          (SELECT COUNT(*) FROM workouts WHERE cycle_id = ? AND finished_at IS NULL) AS active`,
+        [cycle.id, cycle.id, cycle.id, cycle.id]);
+      const what = [
+        'план',
+        n.workouts ? `${n.workouts} ${plural(n.workouts, 'тренировка', 'тренировки', 'тренировок')} из дневника` : null,
+        n.weeks ? `итоги ${n.weeks} ${plural(n.weeks, 'недели', 'недель', 'недель')}` : null,
+        n.photos ? `${n.photos} фото` : null,
+      ].filter(Boolean);
+      const list = what.length > 1 ? `${what.slice(0, -1).join(', ')} и ${what.at(-1)}` : what[0];
+      if (!confirm(`Удалить цикл «${cycle.name}»? Удалятся ${list} — как будто цикла не было. Вернуть можно только из резервной копии.`)) return;
+      if (n.active) stopRest();
+      ui.openDays.clear();
+      deleteCycle(cycle.id)
+        .then(() => {
+          toast('Цикл удалён');
+          if (location.hash === '#cycle') render();
+          else location.hash = '#cycle';
+        })
+        .catch((err) => {
+          console.error(err);
+          toast('Не удалось удалить цикл');
+          render();
+        });
       break;
     }
     case 'move-day':
