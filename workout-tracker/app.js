@@ -1051,6 +1051,10 @@ const ui = {
   exGroup: 'Все',
   exQuery: '',
   week: 1, // открытая неделя на экране итогов
+  summaryIndex: 1, // открытая сводка (номер блока по 2 недели)
+  summaryMode: 'prev', // сравнивать с прошлым блоком ('prev') или с началом цикла ('start')
+  summaryPose: 'front',
+  summarySlider: false,
   pickDay: null, // день плана, для которого открыт каталог («Выбрать из каталога»)
   pickTarget: null, // день, выбранный в панели «Добавить в план»
   exSelected: new Set(), // отмеченные в каталоге упражнения (в порядке нажатия)
@@ -1145,6 +1149,7 @@ function renderCycle() {
 
     ${renderTodayCard(days, todayIdx)}
     ${renderCheckinCard(cycle)}
+    ${renderSummaryCard(cycle)}
     ${renderWeeksList(cycle)}
     ${renderBackupReminder()}`;
 }
@@ -1386,6 +1391,484 @@ function renderWeeksList(cycle) {
       <div class="section-label">Все недели</div>
       <ul class="list">${rows}</ul>
     </section>`;
+}
+
+/* ---------------------------------------------------------------------
+   Сводка за 2 недели: тренировки, рабочие веса, вес тела, замеры, фото.
+   Считается на лету из записанных данных — отдельной таблицы нет.
+   Макет: design/summary-mockup.html
+   --------------------------------------------------------------------- */
+
+const SUMMARY_WEEKS = 2;
+const STALL_WEEKS = 3; // столько недель без роста рабочего веса = застой
+
+const addDays = (date, days) => {
+  const d = new Date(date);
+  d.setDate(d.getDate() + days);
+  return d;
+};
+const cycleWeekOf = (cycle, iso) => Math.floor(Math.round((parseIso(iso) - parseIso(cycle.start_date)) / 86400000) / 7) + 1;
+const checkinHasData = (c) => !!c && (c.body_weight != null || MEASUREMENTS.some(([col]) => c[col] != null));
+const round1 = (n) => Math.round(n * 10) / 10;
+const signed = (n, unit = '') => `${n > 0 ? '+' : n < 0 ? '−' : ''}${formatNum(Math.abs(round1(n)))}${unit}`;
+
+// Блоки по 2 недели. Сводка готова, когда блок закончился или уже внесены итоги его последней недели.
+function summaryBlocks(cycle) {
+  const progress = cycleProgress(cycle);
+  const current = progress.state === 'upcoming' ? 0 : progress.state === 'finished' ? cycle.weeks + 1 : progress.week;
+  const start = parseIso(cycle.start_date);
+  return Array.from({ length: Math.ceil(cycle.weeks / SUMMARY_WEEKS) }, (_, i) => {
+    const from = i * SUMMARY_WEEKS + 1;
+    const to = Math.min(from + SUMMARY_WEEKS - 1, cycle.weeks);
+    return {
+      index: i + 1,
+      from,
+      to,
+      label: from === to ? `неделя ${from}` : `недели ${from}–${to}`,
+      title: from === to ? `Сводка за неделю ${from}` : `Сводка за недели ${from}–${to}`,
+      dative: from === to ? `неделе ${from}` : `неделям ${from}–${to}`,
+      startDate: addDays(start, (from - 1) * 7),
+      endDate: addDays(start, to * 7 - 1),
+      ready: current > to || checkinHasData(checkinOf(cycle.id, to)),
+    };
+  });
+}
+
+/* ---------- Рабочие веса: лучший выполненный подход упражнения за каждую неделю ---------- */
+
+const isBetterSet = (a, b) => ((a.weight ?? 0) !== (b.weight ?? 0) ? (a.weight ?? 0) > (b.weight ?? 0) : a.reps > b.reps);
+
+function strengthSeries(cycle, toWeek) {
+  const rows = all(`
+    SELECT w.date, we.exercise_id, e.name, s.weight, s.reps
+    FROM workout_sets s
+      JOIN workout_exercises we ON we.id = s.workout_exercise_id
+      JOIN workouts w ON w.id = we.workout_id
+      JOIN exercises e ON e.id = we.exercise_id
+    WHERE w.cycle_id = ? AND w.finished_at IS NOT NULL AND s.done = 1 AND s.reps IS NOT NULL
+    ORDER BY w.date`, [cycle.id]);
+  const byExercise = new Map();
+  for (const r of rows) {
+    const week = cycleWeekOf(cycle, r.date);
+    if (week < 1 || week > toWeek) continue;
+    let ex = byExercise.get(r.exercise_id);
+    if (!ex) byExercise.set(r.exercise_id, (ex = { name: r.name, weighted: false, weeks: new Map() }));
+    if (r.weight != null) ex.weighted = true;
+    const best = ex.weeks.get(week);
+    if (!best || isBetterSet(r, best)) ex.weeks.set(week, { weight: r.weight, reps: r.reps, week });
+  }
+  return [...byExercise.values()];
+}
+
+function bestIn(ex, fromWeek, toWeek) {
+  let best = null;
+  for (const [week, set] of ex.weeks) {
+    if (week >= fromWeek && week <= toWeek && (!best || isBetterSet(set, best))) best = set;
+  }
+  return best;
+}
+
+function strengthRow(ex, block, mode) {
+  const current = bestIn(ex, block.from, block.to);
+  if (!current) return null; // в этих неделях упражнения не было
+  const weeks = [...ex.weeks.keys()].sort((a, b) => a - b);
+  const value = (set) => (ex.weighted ? set.weight ?? 0 : set.reps);
+
+  let baseline = null;
+  let shown = current;
+  if (mode === 'start' && weeks[0] < block.from) baseline = ex.weeks.get(weeks[0]);
+  if (mode === 'prev') {
+    baseline = bestIn(ex, block.from - SUMMARY_WEEKS, block.from - 1);
+    const before = weeks.filter((w) => w < block.from);
+    if (!baseline && before.length) baseline = ex.weeks.get(before.at(-1));
+  }
+  if (!baseline) {
+    // Сравнить не с чем до блока (первая сводка): первая неделя блока против последней.
+    const inBlock = weeks.filter((w) => w >= block.from && w <= block.to);
+    if (inBlock.length > 1) {
+      baseline = ex.weeks.get(inBlock[0]);
+      shown = ex.weeks.get(inBlock.at(-1));
+    }
+  }
+  const delta = baseline ? value(shown) - value(baseline) : null;
+
+  // Застой: сколько недель (с данными) лучший результат не обновлялся.
+  let runningMax = -Infinity;
+  let lastIncrease = weeks[0];
+  const upto = weeks.filter((w) => w <= block.to);
+  for (const w of upto) {
+    const v = value(ex.weeks.get(w));
+    if (v > runningMax) {
+      runningMax = v;
+      lastIncrease = w;
+    }
+  }
+  const stall = upto.at(-1) - lastIncrease + 1;
+  const stalled = stall >= STALL_WEEKS && (delta == null || delta <= 0);
+  const status = stalled ? 'flat' : delta == null ? 'new' : delta > 0 ? 'up' : delta < 0 ? 'down' : 'same';
+
+  return { name: ex.name, weighted: ex.weighted, baseline, shown, delta, stall, status, spark: upto.map((w) => value(ex.weeks.get(w))) };
+}
+
+const STATUS_ORDER = { up: 0, same: 1, down: 2, flat: 3, new: 4 };
+
+function strengthDeltaLabel(row) {
+  return row.weighted ? signed(row.delta, ' кг') : `${signed(row.delta)} повт.`;
+}
+
+/* ---------- Тело: вес и замеры ---------- */
+
+function bodySummary(cycle, block, mode) {
+  const rows = all('SELECT * FROM checkins WHERE cycle_id = ? AND week <= ? ORDER BY week', [cycle.id, block.to]);
+  const pick = (col) => {
+    const known = rows.filter((r) => r[col] != null);
+    const current = known.at(-1);
+    if (!current || current.week < block.from) return null; // в этих неделях не вносили
+    let baseline = mode === 'start' ? known[0] : [...known].reverse().find((r) => r.week < block.from) ?? known[0];
+    if (baseline.week >= current.week) baseline = null;
+    return {
+      current: current[col],
+      currentWeek: current.week,
+      baseline: baseline ? baseline[col] : null,
+      baselineWeek: baseline ? baseline.week : null,
+      delta: baseline ? round1(current[col] - baseline[col]) : null,
+    };
+  };
+  const measures = MEASUREMENTS.map(([col, label]) => ({ col, label, ...pick(col) })).filter((m) => m.current != null);
+
+  // Разница между правой и левой рукой — по последним внесённым значениям.
+  const notes = [];
+  const byCol = Object.fromEntries(measures.map((m) => [m.col, m.current]));
+  for (const [right, left, name] of [['arm_right', 'arm_left', 'бицепс'], ['forearm_right', 'forearm_left', 'предплечье']]) {
+    if (byCol[right] == null || byCol[left] == null) continue;
+    const diff = round1(byCol[right] - byCol[left]);
+    if (Math.abs(diff) >= 1) {
+      notes.push(`${diff > 0 ? 'Правый' : 'Левый'} ${name} больше ${diff > 0 ? 'левого' : 'правого'} на ${formatNum(Math.abs(diff))} см.`.replace('Правый предплечье', 'Правое предплечье').replace('Левый предплечье', 'Левое предплечье'));
+    }
+  }
+  return { weight: pick('body_weight'), measures, notes };
+}
+
+/* ---------- Тренировки за блок ---------- */
+
+function blockTraining(cycle, block, days) {
+  const from = isoDate(block.startDate);
+  const to = isoDate(block.endDate);
+  const done = one(
+    'SELECT COUNT(*) AS n FROM workouts WHERE cycle_id = ? AND finished_at IS NOT NULL AND date BETWEEN ? AND ?',
+    [cycle.id, from, to],
+  ).n;
+  const sets = one(`
+    SELECT COUNT(*) AS total, COALESCE(SUM(s.done), 0) AS done,
+      COALESCE(SUM(CASE WHEN s.done = 1 THEN COALESCE(s.weight, 0) * COALESCE(s.reps, 0) END), 0) AS tonnage
+    FROM workout_sets s
+      JOIN workout_exercises we ON we.id = s.workout_exercise_id
+      JOIN workouts w ON w.id = we.workout_id
+    WHERE w.cycle_id = ? AND w.finished_at IS NOT NULL AND w.date BETWEEN ? AND ?`, [cycle.id, from, to]);
+  const scheduled = days.filter((d) => d.weekday != null && d.item_count > 0).map((d) => d.weekday);
+  const today = startOfDay(new Date());
+  let planned = 0;
+  for (let d = new Date(block.startDate); d <= block.endDate && d <= today; d.setDate(d.getDate() + 1)) {
+    planned += scheduled.filter((w) => w === weekdayIndex(d)).length;
+  }
+  return {
+    done,
+    planned,
+    pct: sets.total ? Math.round((sets.done / sets.total) * 100) : null,
+    tonnage: sets.tonnage,
+  };
+}
+
+function buildSummary(cycle, block, mode) {
+  const blocks = summaryBlocks(cycle);
+  const days = daysOf(cycle.id);
+  const compareBlock = block.index > 1 ? blocks[mode === 'start' ? 0 : block.index - 2] : null;
+  const strength = strengthSeries(cycle, block.to)
+    .map((ex) => strengthRow(ex, block, mode))
+    .filter(Boolean)
+    .sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || (b.delta ?? 0) - (a.delta ?? 0));
+  return {
+    block,
+    compareBlock,
+    training: blockTraining(cycle, block, days),
+    trainingBefore: compareBlock ? blockTraining(cycle, compareBlock, days) : null,
+    strength,
+    body: bodySummary(cycle, block, mode),
+  };
+}
+
+function summaryHeadline(s) {
+  const compared = s.strength.filter((r) => r.delta != null);
+  const up = compared.filter((r) => r.delta > 0).length;
+  const parts = [];
+  if (compared.length) parts.push(up > 0 && up >= compared.length / 2 ? 'силовые растут' : 'силовые без роста');
+  const w = s.body.weight;
+  if (w?.delta != null) parts.push(w.delta <= -0.2 ? 'вес снижается' : w.delta >= 0.2 ? 'вес растёт' : 'вес стабилен');
+  return parts.length ? capitalize(parts.join(', ')) : 'Данных пока мало';
+}
+
+function summaryPoints(s) {
+  const points = [];
+  const t = s.training;
+  if (t.planned || t.done) {
+    points.push(['ok', `Выполнено <b>${t.done} из ${t.planned}</b> ${plural(t.planned, 'тренировки', 'тренировок', 'тренировок')}${t.pct != null ? `, <b>${t.pct}%</b> подходов` : ''}`]);
+  }
+  const compared = s.strength.filter((r) => r.delta != null);
+  const up = compared.filter((r) => r.delta > 0);
+  if (up.length) {
+    const top = [...up].sort((a, b) => Number(b.weighted) - Number(a.weighted) || b.delta - a.delta)[0];
+    points.push(['up', `Рабочие веса выросли в <b>${up.length} из ${compared.length}</b> ${plural(compared.length, 'упражнения', 'упражнений', 'упражнений')}, лучший рост — ${esc(top.name)} <b>${strengthDeltaLabel(top)}</b>`]);
+  } else if (compared.length) {
+    points.push(['warn', `Рабочие веса без роста (${compared.length} ${plural(compared.length, 'упражнение', 'упражнения', 'упражнений')})`]);
+  }
+  const body = [];
+  if (s.body.weight?.delta != null) body.push(`вес <b>${signed(s.body.weight.delta, ' кг')}</b>`);
+  const biggest = s.body.measures.filter((m) => m.delta).sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))[0];
+  if (biggest) body.push(`${biggest.label.toLowerCase()} <b>${signed(biggest.delta, ' см')}</b>`);
+  if (body.length) {
+    const down = (s.body.weight?.delta ?? biggest?.delta ?? 0) < 0;
+    points.push([down ? 'down' : 'up', capitalize(body.join(', '))]);
+  }
+  const stalled = s.strength.filter((r) => r.status === 'flat');
+  if (stalled.length) {
+    const names = stalled.slice(0, 2).map((r) => esc(r.name)).join(', ');
+    const more = stalled.length > 2 ? ` и ещё ${stalled.length - 2}` : '';
+    points.push(['warn', `${names}${more} — <b>без роста ${stalled[0].stall} ${plural(stalled[0].stall, 'неделю', 'недели', 'недель')}</b>`]);
+  }
+  return points;
+}
+
+/* ---------- Карточка и список на «Цикле» ---------- */
+
+function renderSummaryCard(cycle) {
+  const blocks = summaryBlocks(cycle);
+  const latest = blocks.filter((b) => b.ready).at(-1);
+  if (!latest) return '';
+  const seen = Number(getSetting(`summary_seen_${cycle.id}`, 0));
+  const isNew = latest.index > seen;
+  const s = buildSummary(cycle, latest, 'prev');
+  const compared = s.strength.filter((r) => r.delta != null);
+  const up = compared.filter((r) => r.delta > 0).length;
+  const w = s.body.weight;
+
+  // Готовые — от новой к старой, из будущих — только ближайшая.
+  const listed = [...blocks.filter((b) => b.ready).reverse(), ...blocks.filter((b) => !b.ready).slice(0, 1)];
+  const rows = listed.map((b) => {
+    if (!b.ready) {
+      return `
+        <li class="list-item is-future">
+          <div class="grow"><div class="title">${capitalize(b.label)}</div><div class="meta">будет ${shortDate.format(addDays(b.endDate, 1))}</div></div>
+        </li>`;
+    }
+    const bs = b.index === latest.index ? s : buildSummary(cycle, b, 'prev');
+    const bc = bs.strength.filter((r) => r.delta != null);
+    const meta = [
+      shortDate.formatRange ? shortDate.formatRange(b.startDate, b.endDate) : shortDate.format(b.startDate),
+      bs.body.weight?.delta != null ? signed(bs.body.weight.delta, ' кг') : null,
+      bc.length ? `↑ ${bc.filter((r) => r.delta > 0).length} упр.` : null,
+    ].filter(Boolean).join(' · ');
+    return `<li><a class="list-item" href="#summary/${b.index}"><div class="grow"><div class="title">${capitalize(b.label)}</div><div class="meta">${meta}</div></div>${ICONS.next}</a></li>`;
+  }).join('');
+
+  return `
+    <section class="card ${isNew ? 'card--outlined card--live' : 'card--outlined'}">
+      <div class="row-between row-between--center">
+        <div class="muted small">Сводка · ${latest.label}</div>
+        ${isNew ? '<span class="badge">Новая</span>' : ''}
+      </div>
+      <div class="card-title">${summaryHeadline(s)}</div>
+      <div class="stats stats--3">
+        <div class="stat"><span>Тренировки</span><b>${s.training.done}/${s.training.planned}</b><small>${s.training.planned ? `${Math.round((s.training.done / s.training.planned) * 100)}%` : '&nbsp;'}</small></div>
+        <div class="stat"><span>Вес тела</span><b>${w?.delta != null ? signed(w.delta) : '—'}</b><small class="is-body">${w?.delta != null ? 'кг' : '&nbsp;'}</small></div>
+        <div class="stat"><span>Рабочие веса</span><b>${compared.length ? `↑ ${up}` : '—'}</b><small>${compared.length ? `из ${compared.length} упр.` : '&nbsp;'}</small></div>
+      </div>
+      <a class="btn btn--block" href="#summary/${latest.index}">Открыть сводку</a>
+    </section>
+    <section class="stack">
+      <div class="section-label">Все сводки</div>
+      <ul class="list">${rows}</ul>
+    </section>`;
+}
+
+/* ---------- Экран сводки ---------- */
+
+function sparkline(values, tone) {
+  if (values.length < 2) return '<span class="spark" aria-hidden="true"></span>';
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const points = values.map((v, i) => {
+    const x = 2 + (i * 60) / (values.length - 1);
+    const y = max === min ? 14 : 24 - ((v - min) / (max - min)) * 20;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  return `<svg class="spark spark--${tone}" viewBox="0 0 64 28" aria-hidden="true"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+function deltaChip(delta, unit, flat = 0) {
+  if (flat) return `<span class="dchip dchip--flat">${flat} нед. =</span>`;
+  if (delta == null) return '<span class="dchip dchip--same">новое</span>';
+  if (delta === 0) return '<span class="dchip dchip--same">=</span>';
+  return `<span class="dchip dchip--${delta > 0 ? 'up' : 'down'}">${signed(delta, unit)}</span>`;
+}
+
+function renderStrengthRow(r) {
+  const fmtSet = (set) => (r.weighted ? `${formatNum(set.weight ?? 0)} кг × ${set.reps}` : `${set.reps} повт.`);
+  const meta = !r.baseline
+    ? `${fmtSet(r.shown)} · впервые`
+    : r.weighted
+      ? `${formatNum(r.baseline.weight ?? 0)} → ${formatNum(r.shown.weight ?? 0)} кг × ${r.shown.reps}`
+      : `${r.baseline.reps} → ${r.shown.reps} повторов`;
+  let chip;
+  if (r.status === 'flat') chip = deltaChip(null, '', r.stall);
+  else if (r.status === 'new') chip = deltaChip(null);
+  else if (r.status === 'same') chip = '<span class="dchip dchip--same">без изм.</span>';
+  else chip = `<span class="dchip dchip--${r.status}">${strengthDeltaLabel(r)}</span>`;
+  const tone = r.status === 'up' ? 'up' : r.status === 'flat' ? 'flat' : 'same';
+  return `
+    <div class="ex-sum">
+      <div class="grow"><div class="ex-sum__name">${esc(r.name)}</div><div class="ex-sum__meta">${meta}</div></div>
+      ${sparkline(r.spark, tone)}
+      ${chip}
+    </div>`;
+}
+
+function renderSummaryPhotos(cycle, block) {
+  const photos = all('SELECT * FROM photos WHERE cycle_id = ? AND week <= ? ORDER BY week', [cycle.id, block.to]);
+  if (!photos.length) return '';
+  const pose = ui.summaryPose;
+  const label = POSES.find(([p]) => p === pose)[1];
+  const chips = POSES.map(([p, l]) => `
+    <button type="button" class="chip" data-action="summary-pose" data-value="${p}" aria-pressed="${p === pose}">${l}</button>`).join('');
+  const forPose = photos.filter((p) => p.pose === pose);
+  let body;
+  if (!forPose.length) {
+    body = `<p class="muted small lead">Фото «${label.toLowerCase()}» пока нет.</p>`;
+  } else if (forPose[0].week === forPose.at(-1).week) {
+    const p = forPose[0];
+    body = `
+      <div class="photo-pair photo-pair--one"><div class="photo-tile"><img data-photo-key="${esc(p.blob_key)}" alt="${label}, неделя ${p.week}"><span>Неделя ${p.week}</span></div></div>
+      <p class="muted small lead">Сравнение появится после следующей фото-недели.</p>`;
+  } else {
+    const [first, last] = [forPose[0], forPose.at(-1)];
+    body = ui.summarySlider
+      ? `
+        <div class="compare" style="--pos: 50%">
+          <img class="compare__img" data-photo-key="${esc(first.blob_key)}" alt="${label}, неделя ${first.week}">
+          <div class="compare__top"><img class="compare__img" data-photo-key="${esc(last.blob_key)}" alt="${label}, неделя ${last.week}"></div>
+          <span class="compare__label compare__label--left">Неделя ${first.week}</span>
+          <span class="compare__label compare__label--right">Неделя ${last.week}</span>
+          <input class="compare__range" type="range" min="0" max="100" value="50" data-field="compare-pos" aria-label="Сдвиньте, чтобы сравнить неделю ${first.week} и неделю ${last.week}">
+        </div>
+        <button type="button" class="btn btn--ghost btn--block" data-action="summary-slider">Показать рядом</button>`
+      : `
+        <div class="photo-pair">
+          <div class="photo-tile"><img data-photo-key="${esc(first.blob_key)}" alt="${label}, неделя ${first.week}"><span>Неделя ${first.week}</span></div>
+          <div class="photo-tile"><img data-photo-key="${esc(last.blob_key)}" alt="${label}, неделя ${last.week}"><span>Неделя ${last.week}</span></div>
+        </div>
+        <button type="button" class="btn btn--ghost btn--block" data-action="summary-slider">Сравнить ползунком</button>`;
+  }
+  return `
+    <section class="card">
+      <div class="section-label">Фото</div>
+      <div class="chips" role="group" aria-label="Ракурс">${chips}</div>
+      ${body}
+    </section>`;
+}
+
+function renderSummary() {
+  const cycle = activeCycle();
+  const back = (eyebrow, title) => `
+    <header class="screen-head screen-head--back">
+      <a class="icon-btn" href="#cycle" aria-label="Назад к циклу">${ICONS.back}</a>
+      <div class="grow">
+        ${eyebrow ? `<div class="eyebrow">${eyebrow}</div>` : ''}
+        <h1 class="h1--sm">${title}</h1>
+      </div>
+    </header>`;
+  if (!cycle) return back('', 'Сводка') + emptyState(ICONS.cycle, 'Цикла пока нет', 'Сначала составьте план.', '<a class="btn" href="#plan">Составить план</a>');
+
+  const blocks = summaryBlocks(cycle);
+  const block = blocks[Math.min(Math.max(ui.summaryIndex, 1), blocks.length) - 1];
+  ui.summaryIndex = block.index;
+  const range = shortDate.formatRange ? shortDate.formatRange(block.startDate, block.endDate) : shortDate.format(block.startDate);
+  const head = back(`${esc(cycle.name)} · ${range}`, block.title);
+  if (!block.ready) {
+    return head + emptyState(ICONS.log, 'Сводка ещё не готова', `Появится ${shortDate.format(addDays(block.endDate, 1))} или когда вы внесёте итоги недели ${block.to}.`);
+  }
+
+  // Открыли — больше не «новая».
+  const seenKey = `summary_seen_${cycle.id}`;
+  if (Number(getSetting(seenKey, 0)) < block.index) setSetting(seenKey, block.index);
+
+  const mode = block.index > 1 ? ui.summaryMode : 'prev';
+  const s = buildSummary(cycle, block, mode);
+  const prev = blocks[block.index - 2];
+  const next = blocks[block.index];
+  const t = s.training;
+  const tb = s.trainingBefore;
+  const missed = Math.max(0, t.planned - t.done);
+
+  const points = summaryPoints(s).map(([kind, html]) => `
+    <li><span class="pt-ic pt-ic--${kind}" aria-hidden="true">${{ ok: '✓', up: '↑', down: '↓', warn: '!' }[kind]}</span><span>${html}</span></li>`).join('');
+
+  const w = s.body.weight;
+  const measureRows = s.body.measures.map((m) => `
+    <tr><td>${m.label}</td><td>${m.baseline != null ? formatNum(m.baseline) : '—'}</td><td>${formatNum(m.current)}</td><td class="d">${m.delta == null ? '<span class="dchip dchip--same">—</span>' : deltaChip(m.delta, '')}</td></tr>`).join('');
+
+  return `
+    ${head}
+    <nav class="week-nav" aria-label="Другие сводки">
+      ${prev ? `<a class="link-btn" href="#summary/${prev.index}">← ${capitalize(prev.label)}</a>` : '<span></span>'}
+      ${next?.ready ? `<a class="link-btn" href="#summary/${next.index}">${capitalize(next.label)} →</a>` : ''}
+    </nav>
+
+    ${block.index > 1 ? `
+      <div class="seg" role="group" aria-label="С чем сравнивать">
+        <button type="button" data-action="summary-mode" data-value="prev" aria-pressed="${mode === 'prev'}">К ${s.compareBlock && mode === 'prev' ? s.compareBlock.dative : blocks[block.index - 2].dative}</button>
+        <button type="button" data-action="summary-mode" data-value="start" aria-pressed="${mode === 'start'}">К началу цикла</button>
+      </div>` : ''}
+
+    <section class="card">
+      <div class="section-label">Главное</div>
+      ${points ? `<ul class="points">${points}</ul>` : '<p class="muted lead">Пока мало данных: отмечайте тренировки и вносите итоги недели.</p>'}
+    </section>
+
+    <section class="card">
+      <div class="section-label">Тренировки</div>
+      <div class="stats stats--3">
+        <div class="stat"><span>По плану</span><b>${t.done}/${t.planned}</b><small>${missed ? `${missed} ${plural(missed, 'пропуск', 'пропуска', 'пропусков')}` : 'без пропусков'}</small></div>
+        <div class="stat"><span>Подходы</span><b>${t.pct != null ? `${t.pct}%` : '—'}</b><small>${t.pct != null && tb?.pct != null ? `${signed(t.pct - tb.pct)}%` : '&nbsp;'}</small></div>
+        <div class="stat"><span>Тоннаж</span><b>${t.tonnage ? formatTonnage(t.tonnage) : '—'}</b><small>${t.tonnage && tb?.tonnage ? `${signed(Math.round(((t.tonnage - tb.tonnage) / tb.tonnage) * 100))}%` : '&nbsp;'}</small></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-label">Рабочие веса · лучший подход недели</div>
+      ${s.strength.length ? s.strength.map(renderStrengthRow).join('') : '<p class="muted lead">В эти недели не было завершённых тренировок.</p>'}
+    </section>
+
+    <section class="card">
+      <div class="section-label">Тело</div>
+      ${w ? `
+        <div class="row-between row-between--center">
+          <div>
+            <div class="card-title">${w.baseline != null ? `${formatNum(w.baseline)} → ` : ''}${formatNum(w.current)} кг</div>
+            <div class="muted small">вес тела${w.baselineWeek ? `, неделя ${w.baselineWeek} → неделя ${w.currentWeek}` : `, неделя ${w.currentWeek}`}</div>
+          </div>
+          ${deltaChip(w.delta, ' кг')}
+        </div>` : ''}
+      ${measureRows ? `
+        <table class="measure-table">
+          <thead><tr><th>Замер, см</th><th>было</th><th>стало</th><th></th></tr></thead>
+          <tbody>${measureRows}</tbody>
+        </table>` : ''}
+      ${s.body.notes.map((n) => `<p class="muted small lead">${n}</p>`).join('')}
+      ${!w && !measureRows ? `<p class="muted lead">Вес и замеры за эти недели не внесены.</p><a class="btn btn--ghost btn--block" href="#week/${block.to}">Внести итоги недели ${block.to}</a>` : ''}
+    </section>
+
+    ${renderSummaryPhotos(cycle, block)}
+
+    <p class="muted small lead">Рабочий вес — лучший выполненный подход упражнения за неделю. Замеры сравниваются с последними внесёнными ${mode === 'start' ? 'в начале цикла' : 'до этих недель'}.</p>`;
 }
 
 /* ---------------------------------------------------------------------
@@ -2273,9 +2756,10 @@ const SCREENS = {
   workout: renderWorkout,
   entry: renderEntry,
   settings: renderSettings,
+  summary: renderSummary,
 };
 // экран → подсвеченная вкладка
-const SCREEN_TAB = { week: 'cycle', start: 'cycle', settings: 'cycle', workout: 'log', entry: 'log' };
+const SCREEN_TAB = { week: 'cycle', start: 'cycle', settings: 'cycle', summary: 'cycle', workout: 'log', entry: 'log' };
 
 // Поле комментария растёт вместе с текстом.
 function autoGrow(textarea) {
@@ -2301,6 +2785,10 @@ function route() {
   const [name, arg, arg2] = location.hash.slice(1).split('/');
   ui.screen = SCREENS[name] ? name : 'cycle';
   if (ui.screen === 'week') ui.week = Number(arg) || 1;
+  if (ui.screen === 'summary') {
+    ui.summaryIndex = Number(arg) || 1;
+    ui.summarySlider = false;
+  }
   if (ui.screen === 'workout' || ui.screen === 'entry') ui.workoutId = Number(arg);
   if (ui.screen === 'workout') ui.exIndex = Number(arg2) || 1;
   if (ui.screen === 'exercises') {
@@ -2395,6 +2883,9 @@ view.addEventListener('input', (e) => {
     }
     case 'item-weight':
       run('UPDATE day_exercises SET weight = ? WHERE id = ?', [parseWeight(el.value), closestId(el, 'item')]);
+      break;
+    case 'compare-pos':
+      el.closest('.compare').style.setProperty('--pos', `${el.value}%`);
       break;
     case 'ex-query':
       ui.exQuery = el.value;
@@ -2506,6 +2997,18 @@ view.addEventListener('click', (e) => {
       break;
     case 'open-photo':
       openViewer(btn.dataset.pose);
+      break;
+    case 'summary-mode':
+      ui.summaryMode = btn.dataset.value;
+      render();
+      break;
+    case 'summary-pose':
+      ui.summaryPose = btn.dataset.value;
+      render();
+      break;
+    case 'summary-slider':
+      ui.summarySlider = !ui.summarySlider;
+      render();
       break;
 
     /* ---- каталог упражнений ---- */

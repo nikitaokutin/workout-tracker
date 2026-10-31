@@ -10,6 +10,8 @@
   --nav: #141518;
   --accent: #C8F25A;
   --on-accent: #0F1012;
+  --warn: #FF8A3D;   /* застой */
+  --down: #5AD2F2;   /* уменьшение замеров и веса */
 
   --font-display: 'Unbounded', system-ui, sans-serif;
   --font-body: 'Manrope', system-ui, sans-serif;
@@ -816,3 +818,98 @@ label.btn { cursor: pointer; }
   z-index: 20;
 }
 .toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
+
+/* ---------- Сводка за 2 недели ---------- */
+
+.stat small { font-size: 11px; color: var(--accent); }
+.stat small.is-body { color: var(--down); }
+
+.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 14px; background: var(--card); }
+.seg button {
+  min-height: 44px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+}
+.seg button[aria-pressed="true"] { background: var(--text); color: var(--bg); font-weight: 700; }
+
+.points { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+.points li { display: grid; grid-template-columns: 26px 1fr; gap: 8px; line-height: 1.4; align-items: start; }
+.pt-ic {
+  width: 26px;
+  height: 26px;
+  border-radius: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 14px;
+}
+.pt-ic--ok, .pt-ic--up { background: rgba(200, 242, 90, .15); color: var(--accent); }
+.pt-ic--down { background: rgba(90, 210, 242, .15); color: var(--down); }
+.pt-ic--warn { background: rgba(255, 138, 61, .15); color: var(--warn); }
+
+.ex-sum { display: grid; grid-template-columns: minmax(0, 1fr) 64px auto; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+.ex-sum:first-of-type { border-top: none; }
+.ex-sum__name { font-weight: 700; font-size: 14px; overflow-wrap: anywhere; }
+.ex-sum__meta { font-size: 12px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.spark { width: 64px; height: 28px; overflow: visible; color: var(--muted); }
+.spark--up { color: var(--accent); }
+.spark--flat { color: var(--warn); }
+
+.dchip {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 10px;
+  white-space: nowrap;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.dchip--up { background: rgba(200, 242, 90, .15); color: var(--accent); }
+.dchip--down { background: rgba(90, 210, 242, .15); color: var(--down); }
+.dchip--flat { background: rgba(255, 138, 61, .15); color: var(--warn); }
+.dchip--same { background: var(--card-2); color: var(--muted); }
+
+.measure-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.measure-table th { text-align: right; font-size: 11px; color: var(--muted); font-weight: 500; padding: 0 0 6px; }
+.measure-table th:first-child, .measure-table td:first-child { text-align: left; }
+.measure-table td { padding: 7px 0 7px 8px; border-top: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
+.measure-table td:first-child { padding-left: 0; }
+.measure-table td.d { width: 64px; }
+
+.photo-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.photo-pair--one { grid-template-columns: 1fr; max-width: 50%; }
+.photo-tile { position: relative; aspect-ratio: 3 / 4; border-radius: 14px; overflow: hidden; background: var(--card-2); }
+.photo-tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.photo-tile span, .compare__label {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: rgba(15, 16, 18, .75);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.compare { position: relative; aspect-ratio: 3 / 4; border-radius: 14px; overflow: hidden; background: var(--card-2); }
+.compare__img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.compare__top { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--pos)); }
+.compare::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--pos);
+  width: 2px;
+  margin-left: -1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.compare__label { top: 8px; bottom: auto; }
+.compare__label--right { left: auto; right: 8px; }
+.compare__range { position: absolute; left: 12px; right: 12px; bottom: 12px; width: calc(100% - 24px); accent-color: var(--accent); }
