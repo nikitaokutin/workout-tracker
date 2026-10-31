@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Сводка за 2 недели — макет</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700&family=Manrope:wght@400;500;700&display=swap">
+<style>
+  :root {
+    --bg: #0F1012; --card: #1A1C20; --card-2: #24272C; --line: #2E3137; --line-2: #3A3D43;
+    --text: #F2F2EE; --muted: #9A9DA3; --faint: #6E7177; --accent: #C8F25A; --on-accent: #0F1012;
+    --warn: #FF8A3D; --down: #5AD2F2;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #08090A; color: var(--text); font-family: Manrope, system-ui, sans-serif; font-size: 15px; }
+  .page { display: flex; flex-wrap: wrap; gap: 40px; justify-content: center; padding: 32px 16px 64px; }
+  .frame { width: 390px; max-width: 100%; }
+  .frame > h2 { font: 500 13px Manrope, sans-serif; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin: 0 0 12px; }
+  .phone { background: var(--bg); border-radius: 32px; border: 1px solid var(--line); padding: 28px 18px 32px; display: flex; flex-direction: column; gap: 18px; }
+  .eyebrow { font-size: 13px; color: var(--muted); }
+  h1 { margin: 4px 0 0; font: 700 24px Unbounded, sans-serif; line-height: 1.15; }
+  .card { background: var(--card); border-radius: 20px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .card--accent { border: 1px solid var(--accent); }
+  .title { font: 500 16px Unbounded, sans-serif; }
+  .label { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .badge { font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 12px; background: var(--card-2); color: var(--accent); white-space: nowrap; }
+  .btn { height: 52px; border-radius: 16px; background: var(--accent); color: var(--on-accent); font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .stat { background: var(--card-2); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 2px; }
+  .stat span { font-size: 11px; color: var(--muted); }
+  .stat b { font: 500 17px Unbounded, sans-serif; }
+  .stat small { font-size: 11px; color: var(--accent); }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; background: var(--card); border-radius: 14px; padding: 4px; gap: 4px; }
+  .seg span { text-align: center; padding: 10px 6px; border-radius: 10px; font-size: 13px; color: var(--muted); }
+  .seg .on { background: var(--text); color: var(--bg); font-weight: 700; }
+  ul.points { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+  ul.points li { display: grid; grid-template-columns: 26px 1fr; gap: 8px; line-height: 1.4; }
+  .ic { width: 26px; height: 26px; border-radius: 13px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; }
+  .ic--up { background: rgba(200,242,90,.15); color: var(--accent); }
+  .ic--down { background: rgba(90,210,242,.15); color: var(--down); }
+  .ic--ok { background: rgba(200,242,90,.15); color: var(--accent); }
+  .ic--warn { background: rgba(255,138,61,.15); color: var(--warn); }
+  .ex { display: grid; grid-template-columns: 1fr 64px auto; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+  .ex:first-of-type { border-top: none; }
+  .ex .name { font-weight: 700; font-size: 14px; }
+  .ex .meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .chip { font-size: 12px; font-weight: 700; padding: 4px 8px; border-radius: 10px; white-space: nowrap; text-align: center; }
+  .chip--up { background: rgba(200,242,90,.15); color: var(--accent); }
+  .chip--flat { background: rgba(255,138,61,.15); color: var(--warn); }
+  .chip--down { background: rgba(90,210,242,.15); color: var(--down); }
+  .chip--same { background: var(--card-2); color: var(--muted); }
+  svg.spark { width: 64px; height: 28px; overflow: visible; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th { text-align: right; font-size: 11px; color: var(--muted); font-weight: 500; padding: 0 0 6px; }
+  th:first-child, td:first-child { text-align: left; }
+  td { padding: 7px 0; border-top: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
+  td.d { width: 64px; }
+  .note { font-size: 13px; color: var(--muted); line-height: 1.45; }
+  .photos { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .ph { aspect-ratio: 3/4; border-radius: 14px; background: linear-gradient(160deg, #2a2d33, #1a1c20); display: flex; align-items: flex-end; padding: 8px; position: relative; overflow: hidden; }
+  .ph::after { content: ''; position: absolute; left: 50%; top: 14%; width: 34%; height: 70%; transform: translateX(-50%); border-radius: 40% 40% 30% 30%; background: #3a3d43; opacity: .6; }
+  .ph span { position: relative; z-index: 1; font-size: 12px; font-weight: 700; background: rgba(15,16,18,.75); padding: 2px 8px; border-radius: 8px; }
+  .ghost { height: 44px; border-radius: 12px; border: 1px dashed #4A4E55; color: var(--accent); font-weight: 700; font-size: 14px; display: flex; align-items: center; justify-content: center; }
+  .list { display: flex; flex-direction: column; gap: 8px; }
+  .item { background: var(--card); border-radius: 16px; padding: 14px; display: flex; justify-content: space-between; align-items: center; }
+  .item b { font-size: 15px; } .item span { font-size: 12px; color: var(--muted); }
+  .sample { text-align: center; color: var(--muted); font-size: 13px; padding-top: 24px; width: 100%; }
+</style>
+</head>
+<body>
+<p class="sample">Макет. Данные примерные — в приложении будут ваши.</p>
+<div class="page">
+
+  <!-- 1. Карточка на экране «Цикл» -->
+  <section class="frame">
+    <h2>1 · На экране «Цикл»</h2>
+    <div class="phone">
+      <div>
+        <div class="eyebrow">Суббота, 25 октября</div>
+        <h1>Мой цикл</h1>
+      </div>
+
+      <div class="card card--accent">
+        <div class="row">
+          <div class="eyebrow">Сводка · недели 3–4</div>
+          <span class="badge">Новая</span>
+        </div>
+        <div class="title">Силовые растут, вес снижается</div>
+        <div class="stats">
+          <div class="stat"><span>Тренировки</span><b>7/8</b><small>88%</small></div>
+          <div class="stat"><span>Вес тела</span><b>−0,8</b><small style="color:var(--down)">кг</small></div>
+          <div class="stat"><span>Рабочие веса</span><b>↑ 4</b><small>из 6 упр.</small></div>
+        </div>
+        <div class="btn">Открыть сводку</div>
+      </div>
+
+      <div class="label">Все сводки</div>
+      <div class="list">
+        <div class="item"><div><b>Недели 3–4</b><br><span>12–25 окт. · −0,8 кг · ↑ 4 упр.</span></div><span>›</span></div>
+        <div class="item"><div><b>Недели 1–2</b><br><span>28 сент. – 11 окт. · −0,6 кг · ↑ 5 упр.</span></div><span>›</span></div>
+        <div class="item" style="background:transparent;border:1px dashed var(--line)"><div><b style="color:var(--muted)">Недели 5–6</b><br><span>будет 8 ноября</span></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Экран сводки -->
+  <section class="frame">
+    <h2>2 · Экран сводки</h2>
+    <div class="phone">
+      <div>
+        <div class="eyebrow">Осень, сила · 12–25 окт.</div>
+        <h1>Сводка за недели 3–4</h1>
+      </div>
+
+      <div class="seg"><span class="on">К неделям 1–2</span><span>К началу цикла</span></div>
+
+      <!-- Главное -->
+      <div class="card">
+        <div class="label">Главное</div>
+        <ul class="points">
+          <li><span class="ic ic--ok">✓</span><span>Выполнено <b>7 из 8</b> тренировок, <b>94%</b> подходов</span></li>
+          <li><span class="ic ic--up">↑</span><span>Рабочие веса выросли в <b>4 из 6</b> упражнений, лучший рост — становая <b>+5 кг</b></span></li>
+          <li><span class="ic ic--down">↓</span><span>Вес <b>−0,8 кг</b>, талия (ниже) <b>−1,5 см</b></span></li>
+          <li><span class="ic ic--warn">!</span><span>Жим стоя <b>без роста 4 недели</b></span></li>
+        </ul>
+      </div>
+
+      <!-- Тренировки -->
+      <div class="card">
+        <div class="label">Тренировки</div>
+        <div class="stats">
+          <div class="stat"><span>По плану</span><b>7/8</b><small>1 пропуск</small></div>
+          <div class="stat"><span>Подходы</span><b>94%</b><small>+3%</small></div>
+          <div class="stat"><span>Тоннаж</span><b>18,4 т</b><small>+9%</small></div>
+        </div>
+      </div>
+
+      <!-- Рабочие веса -->
+      <div class="card">
+        <div class="label">Рабочие веса · лучший подход недели</div>
+        <div class="ex">
+          <div><div class="name">Становая тяга</div><div class="meta">100 → 105 кг × 5</div></div>
+          <svg class="spark" viewBox="0 0 64 28" aria-hidden="true"><polyline points="2,24 22,16 42,11 62,4" fill="none" stroke="#C8F25A" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="chip chip--up">+5 кг</span>
+        </div>
+        <div class="ex">
+          <div><div class="name">Присед со штангой</div><div class="meta">92,5 → 97,5 кг × 5</div></div>
+          <svg class="spark" viewBox="0 0 64 28" aria-hidden="true"><polyline points="2,22 22,17 42,12 62,6" fill="none" stroke="#C8F25A" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="chip chip--up">+5 кг</span>
+        </div>
+        <div class="ex">
+          <div><div class="name">Жим штанги лёжа</div><div class="meta">77,5 → 80 кг × 6</div></div>
+          <svg class="spark" viewBox="0 0 64 28" aria-hidden="true"><polyline points="2,20 22,14 42,14 62,8" fill="none" stroke="#C8F25A" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="chip chip--up">+2,5 кг</span>
+        </div>
+        <div class="ex">
+          <div><div class="name">Подтягивания</div><div class="meta">9 → 11 повторов</div></div>
+          <svg class="spark" viewBox="0 0 64 28" aria-hidden="true"><polyline points="2,22 22,18 42,12 62,8" fill="none" stroke="#C8F25A" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="chip chip--up">+2 повт.</span>
+        </div>
+        <div class="ex">
+          <div><div class="name">Тяга штанги в наклоне</div><div class="meta">60 → 60 кг × 8</div></div>
+          <svg class="spark" viewBox="0 0 64 28" aria-hidden="true"><polyline points="2,18 22,12 42,12 62,12" fill="none" stroke="#9A9DA3" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="chip chip--same">без изм.</span>
+        </div>
+        <div class="ex">
+          <div><div class="name">Жим стоя</div><div class="meta">45 → 45 кг × 8</div></div>
+          <svg class="spark" viewBox="0 0 64 28" aria-hidden="true"><polyline points="2,14 22,14 42,14 62,14" fill="none" stroke="#FF8A3D" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="chip chip--flat">4 нед. =</span>
+        </div>
+      </div>
+
+      <!-- Тело -->
+      <div class="card">
+        <div class="label">Тело</div>
+        <div class="row">
+          <div><div class="title">83,6 → 82,8 кг</div><div class="eyebrow">вес тела, неделя 2 → неделя 4</div></div>
+          <span class="chip chip--down">−0,8 кг</span>
+        </div>
+        <table>
+          <thead><tr><th>Замер, см</th><th>нед. 2</th><th>нед. 4</th><th></th></tr></thead>
+          <tbody>
+            <tr><td>Грудь</td><td>104</td><td>104</td><td class="d"><span class="chip chip--same">=</span></td></tr>
+            <tr><td>Ягодицы</td><td>98</td><td>97,5</td><td class="d"><span class="chip chip--down">−0,5</span></td></tr>
+            <tr><td>Талия (выше)</td><td>82</td><td>81</td><td class="d"><span class="chip chip--down">−1</span></td></tr>
+            <tr><td>Талия (ниже)</td><td>90,5</td><td>89</td><td class="d"><span class="chip chip--down">−1,5</span></td></tr>
+            <tr><td>Бицепс (прав.)</td><td>39</td><td>39,5</td><td class="d"><span class="chip chip--up">+0,5</span></td></tr>
+            <tr><td>Бицепс (лев.)</td><td>38,5</td><td>38,5</td><td class="d"><span class="chip chip--same">=</span></td></tr>
+            <tr><td>Предплечье (прав.)</td><td>32</td><td>32</td><td class="d"><span class="chip chip--same">=</span></td></tr>
+            <tr><td>Предплечье (лев.)</td><td>31</td><td>31,5</td><td class="d"><span class="chip chip--up">+0,5</span></td></tr>
+            <tr><td>Бедро</td><td>58</td><td>58</td><td class="d"><span class="chip chip--same">=</span></td></tr>
+          </tbody>
+        </table>
+        <div class="note">Правый бицепс больше левого на 1 см.</div>
+      </div>
+
+      <!-- Фото -->
+      <div class="card">
+        <div class="row"><div class="label">Фото · спереди</div><span class="eyebrow">сбоку · сзади</span></div>
+        <div class="photos">
+          <div class="ph"><span>Неделя 1</span></div>
+          <div class="ph"><span>Неделя 3</span></div>
+        </div>
+        <div class="ghost">Сравнить ползунком</div>
+      </div>
+
+      <div class="note">Рабочий вес — лучший выполненный подход упражнения за неделю. Замеры сравниваются с последними внесёнными 2 недели назад.</div>
+    </div>
+  </section>
+
+</div>
+</body>
+</html>
